@@ -3,6 +3,8 @@
 fcheck models Swift code and checks the model: class and state diagrams, a TLA+ module for the TLC model checker, and
 checks for the races an `await` or a lock makes possible.
 
+- [Recipes](recipes.md): what to run for a goal (local checks, a CI gate, a model for TLC, proof citations).
+- [Options](options.md): every option of every command, and how to choose them.
 - [Commands](commands.md): `classes`, `states`, `tla`, `check`, `facts`; what `check` finds, and its limits.
 - [The TLA+ model](tla-model.md): what the generated module means and how to run TLC on it.
 - [Configuration](configuration.md): rules, severities, suppression.

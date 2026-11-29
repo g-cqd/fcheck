@@ -52,7 +52,8 @@ fcheck tla Sources --type Session --output Model && tlc -config Model/SessionMod
 
 ## Learn more
 
-[User guide](docs/README.md): commands, the TLA+ model, configuration, proof citations.
+[User guide](docs/README.md): [recipes](docs/recipes.md), [options](docs/options.md), commands, the TLA+ model,
+configuration, proof citations.
 
 fcheck is one of a family of analyzers with the same options and reports: [arcleak](https://github.com/g-cqd/arcleak),
 [deadwood](https://github.com/g-cqd/deadwood) and [dolly](https://github.com/g-cqd/dolly).

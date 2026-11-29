@@ -11,6 +11,9 @@ fcheck reads `.fcheck.json`, or a `"fcheck"` section of the shared `.swift-analy
 }
 ```
 
+`proofs` sets up `fcheck proofs`: where the Lean project and the TLA+ modules are, and which statements the code must
+cite ([proof citations](proofs.md#configuration)).
+
 ## Suppression
 
 `@fc:` and `@fcheck:` are the same directive:

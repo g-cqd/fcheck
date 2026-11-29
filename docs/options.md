@@ -1,0 +1,174 @@
+# Options
+
+Every option of every `fcheck` command, from its `--help`. CI checks that this page and `--help` name the same options
+(`swift-ci options`). For what to pass in a given situation, see [recipes](recipes.md).
+
+## Shared options
+
+The analyzers of the family (arcleak, deadwood, dolly, fcheck) share these groups, with the same names and meaning
+([the shared contract](https://github.com/g-cqd/analyzerkit/blob/main/docs/analyzer-contract.md)). `fcheck check` takes
+all four; the model commands take Input and Cache.
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `<paths>` | `.` | Swift files or directories to analyze. |
+| `--config <file>` | `the tool's configuration file in the current directory, when present` | Configuration file. |
+| `--exclude-path <pattern>` |  | Leave out the paths matching this pattern (repeatable): a substring, or a glob with *, ? or [. |
+| `--include-regions <list>` |  | Regions to treat as first-class code: preview,debug,test,mock,generated,script, or all. |
+| `--exclude-regions <list>` |  | Regions to keep out of scope, even under --include-regions all. |
+| `--define <name>` |  | An #if condition to treat as set (repeatable; the compiler's -D). |
+| `--only <file>` |  | Report only findings in this file (repeatable); the whole corpus is still analyzed. |
+| `--only-from <file>` |  | Read --only paths from a file, one per line ('-' reads stdin). |
+
+| Output | Default | What it does |
+| --- | --- | --- |
+| `--format <format>` | `xcode` | Output format: xcode (build-log diagnostics), json, or sarif. |
+| `--relative-to <directory>` |  | Report paths relative to this directory (use `--relative-to .` in CI). |
+| `--strict` |  | Fail on warnings as well as errors; notes never fail a run. |
+| `--baseline <file>` |  | Baseline file: findings whose fingerprints it holds are left out. |
+| `--write-baseline <file>` |  | Write the current findings as a baseline to this file, then exit 0. |
+| `--report-new-since <file>` |  | The base branch's baseline file: findings outside --only that it does not hold are reported as new. |
+| `--verbose` |  | Say more on stderr: every path of a note, and why a capability was or was not used. |
+| `--quiet` |  | Print nothing on stderr but errors. |
+| `--timings` |  | Add the time each phase took to the report and to stderr. |
+
+| Rules | Default | What it does |
+| --- | --- | --- |
+| `--rules <list>` |  | Only these rules, comma-separated (see the `rules` subcommand). |
+
+| Cache | Default | What it does |
+| --- | --- | --- |
+| `--cache-path <directory>` | `the tool's directory in the user cache directory` | The facts cache's root directory. |
+| `--no-cache` |  | Do not read or write the facts cache. |
+
+### Choosing among them
+
+- **Paths.** Pass the source directories (`Sources`), not the package root: tests, fixtures and generated code are then
+  out of scope unless a region is included. `--exclude-path` leaves out more (`--exclude-path /Generated/`).
+- **Regions.** Only production code is read by default. `--include-regions test` adds test code (to model a test double,
+  say); `all` reads everything, and `--exclude-regions` takes some back.
+- **`--define`.** With no `--define`, every `#if` clause is read, so a model can mix code that never builds together.
+  Pass the conditions your build sets (`--define DEBUG --define os(iOS)` style names as the compiler's `-D`) to model one
+  configuration.
+- **Output in CI.** `--format sarif` for code scanning, `--relative-to .` so paths do not carry the runner's checkout,
+  `--strict` so warnings fail, `--baseline` once a backlog is accepted (`--write-baseline` writes one).
+- **`--only` / `--only-from`.** Report findings only in the files a change touched, still analyzing the whole corpus (a
+  check can depend on another file): `git diff --name-only main | fcheck check Sources --only-from -`.
+- **Cache.** Facts are cached per file content in the user cache directory; `--no-cache` in CI where the cache would not
+  survive anyway, `--cache-path` to keep it inside a CI cache directory.
+
+## Commands
+
+## `fcheck classes`
+
+A Mermaid class diagram: types, members, conformance and ownership.
+
+`fcheck classes [<paths> ...] [--config <file>] [--exclude-path <pattern> ...] [--include-regions <list>] [--exclude-regions <list>] [--define <name> ...] [--only <file> ...] [--only-from <file>] [--cache-path <directory>] [--no-cache] [--type <type> ...] [--depth <depth>]`
+
+Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--define`, `--only`, `--only-from`), Cache (`--cache-path`, `--no-cache`) ([shared options](#shared-options)).
+
+| Options | Default | What it does |
+| --- | --- | --- |
+| `--type <type>` |  | Centre the diagram on this type; repeatable. Without it every type is drawn. |
+| `--depth <depth>` | `1` | How many edges away from --type to include. |
+
+
+## `fcheck states`
+
+Mermaid state diagrams of every enum-valued member the code assigns.
+
+`fcheck states [<paths> ...] [--config <file>] [--exclude-path <pattern> ...] [--include-regions <list>] [--exclude-regions <list>] [--define <name> ...] [--only <file> ...] [--only-from <file>] [--cache-path <directory>] [--no-cache] [--type <type> ...] [--output <output>]`
+
+Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--define`, `--only`, `--only-from`), Cache (`--cache-path`, `--no-cache`) ([shared options](#shared-options)).
+
+| Options | Default | What it does |
+| --- | --- | --- |
+| `--type <type>` |  | Only machines whose owner or enum is this type; repeatable. |
+| `--output <output>` |  | Write one .mmd file per machine into this directory instead of printing. |
+
+
+## `fcheck tla`
+
+A TLA+ model and TLC configuration of one type's state and methods.
+
+`fcheck tla [<options>] [<paths> ...] --type <type>`
+
+Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--define`, `--only`, `--only-from`), Cache (`--cache-path`, `--no-cache`) ([shared options](#shared-options)).
+
+| Options | Default | What it does |
+| --- | --- | --- |
+| `--type <type>` |  | The type to model, qualified or simple. |
+| `--output <output>` |  | Write <Type>Model.tla and .cfg into this directory; without it the module is printed. |
+| `--callers <callers>` | `2` | Concurrent callers in the model. |
+| `--int-max <int-max>` | `2` | The largest integer an integer member takes. |
+| `--opaque <opaque>` | `2` | Interchangeable values for members of other types. |
+
+
+## `fcheck check`
+
+Reports a check of a member that an await, or a gap between locks, can invalidate before the write that relies on it.
+
+`fcheck check [<options>] [<paths> ...]`
+
+Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--define`, `--only`, `--only-from`), Cache (`--cache-path`, `--no-cache`), Output (`--format`, `--relative-to`, `--strict`, `--baseline`, `--write-baseline`, `--report-new-since`, `--verbose`, `--quiet`, `--timings`), Rules (`--rules`) ([shared options](#shared-options)).
+
+
+## `fcheck facts`
+
+Every extracted fact, state machine and finding as JSON.
+
+`fcheck facts [<paths> ...] [--config <file>] [--exclude-path <pattern> ...] [--include-regions <list>] [--exclude-regions <list>] [--define <name> ...] [--only <file> ...] [--only-from <file>] [--cache-path <directory>] [--no-cache]`
+
+Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--define`, `--only`, `--only-from`), Cache (`--cache-path`, `--no-cache`) ([shared options](#shared-options)).
+
+
+## `fcheck proofs`
+
+Check the @fc:proof citations between Swift code and Lean or TLA+ statements.
+
+`fcheck proofs [<paths> ...] [--config <file>] [--format <format>] [--strict] [--write-lock] [--no-build] [--quiet]`
+
+| Arguments | Default | What it does |
+| --- | --- | --- |
+| `<paths>` | `the current directory` | Swift files or directories to read citations from. |
+
+| Options | Default | What it does |
+| --- | --- | --- |
+| `--config <file>` | `.fcheck.json found from the paths` | The configuration file. |
+| `--format <format>` | `xcode` | xcode or json. |
+| `--strict` |  | A warning (a changed statement, a misplaced directive) fails the run too. |
+| `--write-lock` |  | Record the cited statements as they are now in .fcheck-proofs.json, after reading the code against them. |
+| `--no-build` |  | Do not run `lake build` first: the Lean project is already built. |
+| `--quiet` |  | Nothing on stderr but errors. |
+
+
+## `fcheck rules`
+
+The rules `check` applies: id, severity and what each checks; with an id, that rule explained.
+
+`fcheck rules [<rule>]`
+
+| Arguments | Default | What it does |
+| --- | --- | --- |
+| `<rule>` |  | A rule id: explain that rule, as `fcheck explain <id>` does. |
+
+
+## `fcheck explain`
+
+What a rule requires and how to satisfy it.
+
+`fcheck explain <rule>`
+
+| Arguments | Default | What it does |
+| --- | --- | --- |
+| `<rule>` |  | A rule id, from `fcheck rules`. |
+
+
+
+## Model sizes (`fcheck tla`)
+
+`--callers`, `--int-max` and `--opaque` bound the state space TLC explores. Each extra caller multiplies the
+interleavings; start at the default 2, which already finds every race between two calls, and raise `--callers` to 3 only
+for a bug that needs three. `--int-max 2` lets an integer member be 0, 1 or 2: enough for a counter compared with a
+threshold, raise it when the code compares with a larger constant. `--opaque` is how many distinct values a member of
+another type can take (2 is enough to see "the same" against "a different one").

@@ -3,6 +3,13 @@
     "parallel": false
   },
   "quality": {
+    "analyzers": [
+      "deadwood",
+      "dolly",
+      "arcleak",
+      "arcleak-obligations",
+      "fcheck"
+    ],
     "paths": [
       "Sources"
     ],
@@ -29,11 +36,23 @@
       "run": "swift run fcheck check Sources",
       "after": "linux-debug",
       "title": "Quality · Self Analysis"
+    },
+    {
+      "id": "doc-options",
+      "run": "swift build --product fcheck && .ci/swift-ci options \"$(swift build --show-bin-path)/fcheck\" README.md docs",
+      "after": "linux-debug",
+      "title": "Documentation · Options"
     }
   ],
   "localChecks": [
     "quality",
     "debug",
     "self-analysis"
-  ]
+  ],
+  "licenses": {
+    "enabled": true,
+    "overrides": {
+      "swift-lmdb": "OLDAP-2.8"
+    }
+  }
 }
