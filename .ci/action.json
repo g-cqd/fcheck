@@ -40,8 +40,16 @@
     {
       "id": "doc-options",
       "run": "swift build --product fcheck && .ci/swift-ci options \"$(swift build --show-bin-path)/fcheck\" README.md docs",
-      "after": "linux-debug",
-      "title": "Documentation · Options"
+      "title": "Documentation · Options",
+      "paths": [
+        "README.md",
+        "docs/**",
+        "Sources/**",
+        "Package.swift",
+        "Package.resolved",
+        ".ci/action.json"
+      ],
+      "os": "linux"
     }
   ],
   "localChecks": [
