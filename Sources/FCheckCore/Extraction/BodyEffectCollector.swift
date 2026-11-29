@@ -354,6 +354,18 @@ final class BodyEffectCollector: SyntaxVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let callee = node.calledExpression
         if Self.isSpawn(callee) { record(.spawn, node, callee.trimmedDescription) }
+        // A method of the type's own that holds a lock for its closure (`withStateLock { … }`): its lock is the type's.
+        // `self.withStateLock { … }` too: a call on `self` names the type's own method.
+        if let name = Self.ownMethodName(callee), Self.isLockHelper(name),
+            node.trailingClosure != nil || node.arguments.contains(where: { $0.expression.is(ClosureExprSyntax.self) })
+        {
+            record(.acquire, node, name)
+            heldLocks.append(name)
+            walkArguments(of: node)
+            heldLocks.removeLast()
+            record(.release, node, name)
+            return .skipChildren
+        }
         if let name = Conditions.memberName(of: callee, locals: locals) {
             walkArguments(of: node)
             record(.call, node, name)
@@ -385,8 +397,11 @@ final class BodyEffectCollector: SyntaxVisitor {
             known.removeValue(forKey: root)
             return .skipChildren
         }
+        // `withLock`, and the helpers built on it (`withLockIfAvailable`, `withLockedValue`, a project's own
+        // `withLockWaitingForWork`), hold the lock for the closure they are given.
         if let access = callee.as(MemberAccessExprSyntax.self), let base = access.base,
-            ["withLock", "withLockIfAvailable"].contains(access.declName.baseName.text)
+            Self.isLockHelper(access.declName.baseName.text),
+            node.trailingClosure != nil || node.arguments.contains(where: { $0.expression.is(ClosureExprSyntax.self) })
         {
             // A lock that a local or a parameter holds guards values of this call alone, never a member.
             if rootMember(of: base) == nil, let name = rootIdentifier(of: base),
@@ -409,6 +424,23 @@ final class BodyEffectCollector: SyntaxVisitor {
         if !callee.is(DeclReferenceExprSyntax.self) { walk(callee) }
         walkArguments(of: node)
         return .skipChildren
+    }
+
+    /// The name of a call of the type's own method: `name` or `self.name`.
+    static func ownMethodName(_ callee: ExprSyntax) -> String? {
+        if let reference = callee.as(DeclReferenceExprSyntax.self) { return reference.baseName.text }
+        if let access = callee.as(MemberAccessExprSyntax.self),
+            access.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "self"
+        {
+            return access.declName.baseName.text
+        }
+        return nil
+    }
+
+    /// A method that holds a lock for the closure it is given: `withLock`, `withLockIfAvailable`, `withLockedValue`,
+    /// and a project's own `withStateLock` or `withLockWaitingForWork`.
+    static func isLockHelper(_ name: String) -> Bool {
+        name.hasPrefix("withLock") || (name.hasPrefix("with") && name.hasSuffix("Lock"))
     }
 
     private func walkArguments(of node: FunctionCallExprSyntax) {

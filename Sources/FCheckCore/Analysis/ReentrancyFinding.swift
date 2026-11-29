@@ -81,7 +81,12 @@ public enum ReentrancyAnalysis {
             } else if type.kind == .classType || type.kind == .structType,
                 type.methods.contains(where: { $0.effects.contains { $0.kind == .acquire } })
             {
-                for method in type.methods where method.name != "init" && !method.isStatic {
+                // A method that asserts it runs on one thread is guarded by that, not by the type's locks.
+                // Nor is one whose name says its caller holds the lock (`reportErrorWithLock`, `_locked_update`).
+                for method in type.methods
+                where method.name != "init" && !method.isStatic && method.confinement == nil
+                    && !Self.callerHoldsLock(method.name)
+                {
                     found += lockGaps(method, in: type, mutable: mutable)
                 }
             }
@@ -345,6 +350,14 @@ public enum ReentrancyAnalysis {
 
     // MARK: - Lock gaps
 
+    /// A name that says the method runs with its caller's lock held: ending in `WithLock`, `Locked` or `UnderLock`, or
+    /// starting with `locked` or `_locked`.
+    static func callerHoldsLock(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["withlock", "locked", "underlock", "holdinglock"].contains(where: lower.hasSuffix)
+            || lower.hasPrefix("locked") || lower.hasPrefix("_locked")
+    }
+
     private struct Check: Hashable {
         let line: Int
         /// The outermost `withLock` scope of the check (its `acquire`'s index), or the check's own index outside one.
@@ -373,7 +386,10 @@ public enum ReentrancyAnalysis {
                 checks[effect.subject] = [Check(line: effect.line, scope: scopes[index])]
             case .write:
                 guard let pending = checks.removeValue(forKey: effect.subject),
-                    let check = pending.filter({ $0.scope != scopes[index] }).min(by: { $0.line < $1.line }),
+                    // A check after the write in the source reaches it only around a loop: another iteration's check,
+                    // which the write does not rely on.
+                    let check = pending.filter({ $0.scope != scopes[index] && $0.line <= effect.line })
+                        .min(by: { $0.line < $1.line }),
                     reporting, seen.insert("\(effect.subject)|\(effect.line)").inserted
                 else { return }
                 found.append(

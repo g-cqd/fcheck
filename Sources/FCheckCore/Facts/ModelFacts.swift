@@ -101,7 +101,8 @@ public struct ModelFacts: Sendable {
                         nodes: effect.nodes
                     )
                 },
-                flow: method.flow
+                flow: method.flow,
+                confinement: method.confinement
             )
         }
         return TypeFacts(
@@ -137,7 +138,8 @@ public struct ModelFacts: Sendable {
                 effects: method.effects.compactMap {
                     resolve($0, members: members, functions: functions, isEnum: primary.kind == .enumType)
                 },
-                flow: method.flow
+                flow: method.flow,
+                confinement: method.confinement
             )
         }
         return TypeFacts(

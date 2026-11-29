@@ -287,7 +287,8 @@ final class DeclarationExtractor: SyntaxVisitor {
                 isNonisolated: modifiers.contains("nonisolated"),
                 attributes: Self.attributeNames(node.attributes),
                 effects: effects,
-                flow: flow
+                flow: flow,
+                confinement: ThreadConfinement.assertion(in: node.body)
             )
         )
         return .skipChildren

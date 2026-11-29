@@ -26,7 +26,7 @@ clauses those conditions make active are modelled (without it, every clause is).
 | Rule | Finds |
 | --- | --- |
 | `reentrancy` | In an actor, a member checked, then an `await`, then written with no new check. |
-| `lock-gap` | In a type that takes locks, a member checked in one `withLock` scope and written in another. |
+| `lock-gap` | In a type that takes locks, a member checked in one lock scope and written in another, or outside one. A lock scope is the closure of `withLock` and of helpers named like it (`withLockedValue`, a project's own `withStateLock`). Not reported in a method that asserts it runs on one thread (`assertInEventLoop()`, `dispatchPrecondition(condition: .onQueue(_))`, `assert(Thread.isMainThread)`), in one whose name says its caller holds the lock (`…WithLock`, `…Locked`), or between a write and a check reached only around a loop. |
 | `stale-index` | An index into a member collection that is kept across an `await` and used on it. An **error** by default, since it can trap. |
 
 `stale-index` reports a local bound from `firstIndex`, `lastIndex`, `index`, `indices`, `startIndex` or `endIndex` of a member
