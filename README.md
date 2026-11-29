@@ -24,6 +24,7 @@ actor Session {
 | `fcheck tla --type T` | A TLA+ module and TLC configuration for one type. |
 | `fcheck check` | Findings: `reentrancy`, `lock-gap`, `stale-index`. |
 | `fcheck facts` | Everything above as JSON. |
+| `fcheck proofs` | Checks the `@fc:proof` citations between the code and its Lean or TLA+ statements. |
 
 The TLA+ model over-approximates: TLC can show a trace the code can follow, and cannot prove the code correct.
 
@@ -51,7 +52,7 @@ fcheck tla Sources --type Session --output Model && tlc -config Model/SessionMod
 
 ## Learn more
 
-[User guide](docs/README.md): commands, the TLA+ model, configuration.
+[User guide](docs/README.md): commands, the TLA+ model, configuration, proof citations.
 
 fcheck is one of a family of analyzers with the same options and reports: [arcleak](https://github.com/g-cqd/arcleak),
 [deadwood](https://github.com/g-cqd/deadwood) and [dolly](https://github.com/g-cqd/dolly).

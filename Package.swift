@@ -52,6 +52,7 @@ let package = Package(
             name: "fcheck",
             dependencies: [
                 "FCheckCore",
+                .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "AnalyzerCLI", package: "analyzerkit"),
                 .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
                 .product(name: "CorpusScan", package: "analyzerkit"),

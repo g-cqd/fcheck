@@ -6,6 +6,7 @@ checks for the races an `await` or a lock makes possible.
 - [Commands](commands.md): `classes`, `states`, `tla`, `check`, `facts`; what `check` finds, and its limits.
 - [The TLA+ model](tla-model.md): what the generated module means and how to run TLC on it.
 - [Configuration](configuration.md): rules, severities, suppression.
+- [Proof citations](proofs.md): `fcheck proofs`, tying code to Lean and TLA+ statements with `@fc:proof`.
 
 ## Moving from modeler, or from fcheck before 0.5
 

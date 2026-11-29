@@ -1,0 +1,262 @@
+public import ProjectModel
+
+/// The `proofs` object of `.fcheck.json`: where the formal statements are, which ones the code must cite, and which
+/// axioms a cited statement may rest on.
+///
+/// ```json
+/// "proofs": {
+///   "lean": { "project": "proofs", "imports": ["Litmus"] },
+///   "tla": { "paths": ["docs/formal"] },
+///   "require": ["lean:Litmus.Covering.close_exact"],
+///   "axioms": ["propext", "Classical.choice", "Quot.sound"]
+/// }
+/// ```
+public struct ProofConfiguration: Codable, Sendable, Equatable {
+    public struct Lean: Codable, Sendable, Equatable {
+        /// The Lake project's directory (the one holding `lakefile.toml` or `lakefile.lean`), relative to the
+        /// configuration file.
+        public var project: String
+        /// The modules to import: every cited name must be reachable from them.
+        public var imports: [String]
+        /// The `lake` executable; `lake` on the `PATH` by default.
+        public var lake: String?
+
+        public init(project: String, imports: [String], lake: String? = nil) {
+            self.project = project
+            self.imports = imports
+            self.lake = lake
+        }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable { case project, imports, lake }
+
+        public init(from decoder: any Decoder) throws {
+            try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.lean")
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            project = try values.decode(String.self, forKey: .project)
+            imports = try values.decode([String].self, forKey: .imports)
+            lake = try values.decodeIfPresent(String.self, forKey: .lake)
+        }
+    }
+
+    public struct TLA: Codable, Sendable, Equatable {
+        /// Directories or `.tla` files, relative to the configuration file; each directory's `.tla` and `.cfg` files
+        /// are read.
+        public var paths: [String]
+
+        public init(paths: [String]) { self.paths = paths }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable { case paths }
+
+        public init(from decoder: any Decoder) throws {
+            try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.tla")
+            paths = try decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .paths)
+        }
+    }
+
+    public var lean: Lean?
+    public var tla: TLA?
+    /// `prover:name` statements that some code must cite: the headline theorems.
+    public var require: [String]
+    /// The axioms a cited Lean statement may rest on; Lean's standard three by default. `sorryAx` is never allowed.
+    public var axioms: [String]
+
+    public static let standardAxioms = ["Classical.choice", "Quot.sound", "propext"]
+
+    public init(lean: Lean? = nil, tla: TLA? = nil, require: [String] = [], axioms: [String] = standardAxioms) {
+        self.lean = lean
+        self.tla = tla
+        self.require = require
+        self.axioms = axioms
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable { case lean, tla, require, axioms }
+
+    public init(from decoder: any Decoder) throws {
+        try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs")
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        lean = try values.decodeIfPresent(Lean.self, forKey: .lean)
+        tla = try values.decodeIfPresent(TLA.self, forKey: .tla)
+        require = try values.decodeIfPresent([String].self, forKey: .require) ?? []
+        axioms = try values.decodeIfPresent([String].self, forKey: .axioms) ?? Self.standardAxioms
+    }
+
+    /// The provers configured, by the name annotations use.
+    public var provers: Set<String> {
+        var names: Set<String> = []
+        if lean != nil { names.insert("lean") }
+        if tla != nil { names.insert("tla") }
+        return names
+    }
+}
+
+/// The statements' fingerprints as last reviewed: `.fcheck-proofs.json`. A statement whose fingerprint differs has
+/// changed since the code citing it was last read against it.
+public struct ProofLock: Codable, Sendable, Equatable {
+    public var version = 1
+    /// `prover:name` → statement fingerprint.
+    public var statements: [String: String]
+
+    public init(statements: [String: String] = [:]) { self.statements = statements }
+
+    public static let fileName = ".fcheck-proofs.json"
+}
+
+/// One problem `fcheck proofs` reports.
+public struct ProofFinding: Sendable, Equatable, Codable {
+    public enum Rule: String, Sendable, Codable, CaseIterable {
+        /// A cited name the prover does not declare.
+        case proofMissing = "proof-missing"
+        /// A cited statement rests on an axiom outside the allowed ones (`sorryAx` among them).
+        case proofAdmitted = "proof-admitted"
+        /// A required statement no code cites.
+        case proofUncited = "proof-uncited"
+        /// A cited statement changed since the lock was written: read the citing code against it again.
+        case proofChanged = "proof-changed"
+        /// A directive that is malformed, or not directly before a declaration.
+        case proofUnattached = "proof-unattached"
+        /// A directive naming a prover the configuration does not set up.
+        case proofUnknownProver = "proof-unknown-prover"
+
+        public var severity: Severity {
+            switch self {
+            case .proofChanged, .proofUnattached: .warning
+            default: .error
+            }
+        }
+
+        public var summary: String {
+            switch self {
+            case .proofMissing: "A cited name is not declared by its prover."
+            case .proofAdmitted: "A cited statement rests on an axiom outside the allowed ones (or on sorry)."
+            case .proofUncited: "A required statement is not cited by any code."
+            case .proofChanged:
+                "A cited statement changed since the lock: re-read the code citing it, then --write-lock."
+            case .proofUnattached: "A @fc:proof directive is malformed or not directly before a declaration."
+            case .proofUnknownProver: "A @fc:proof directive names a prover the configuration does not set up."
+            }
+        }
+    }
+
+    public var rule: Rule
+    public var severity: Severity
+    public var message: String
+    /// Where: the annotation, or nil for a finding about the configuration (an uncited requirement).
+    public var path: String?
+    public var line: Int?
+    public var column: Int?
+
+    public init(rule: Rule, message: String, path: String? = nil, line: Int? = nil, column: Int? = nil) {
+        self.rule = rule
+        self.severity = rule.severity
+        self.message = message
+        self.path = path
+        self.line = line
+        self.column = column
+    }
+}
+
+/// The checks of `fcheck proofs`: every citation resolves, rests on allowed axioms and has not changed since the lock,
+/// and every required statement is cited. `Litmus`'s `proofs/` is the reference user.
+public enum ProofCheck {
+    public static func findings(
+        annotations: [ProofAnnotation],
+        problems: [(path: String, line: Int, column: Int, message: String)],
+        configuration: ProofConfiguration,
+        facts: [String: ProofFacts],
+        lock: ProofLock?
+    ) -> [ProofFinding] {
+        var findings: [ProofFinding] = problems.map {
+            ProofFinding(rule: .proofUnattached, message: $0.message, path: $0.path, line: $0.line, column: $0.column)
+        }
+        let allowed = Set(configuration.axioms).subtracting(["sorryAx"])
+        for annotation in annotations {
+            func finding(_ rule: ProofFinding.Rule, _ message: String) -> ProofFinding {
+                ProofFinding(
+                    rule: rule,
+                    message: message,
+                    path: annotation.path,
+                    line: annotation.line,
+                    column: annotation.column
+                )
+            }
+            guard configuration.provers.contains(annotation.prover), let known = facts[annotation.prover] else {
+                findings.append(
+                    finding(
+                        .proofUnknownProver,
+                        "`\(annotation.prover)` is not set up under `proofs` in .fcheck.json (cited by \(annotation.declaration ?? "?"))"
+                    )
+                )
+                continue
+            }
+            guard let declaration = known.declarations[annotation.name] else {
+                findings.append(
+                    finding(
+                        .proofMissing,
+                        "\(annotation.reference) is not declared (cited by \(annotation.declaration ?? "?"))"
+                    )
+                )
+                continue
+            }
+            let extra = (declaration.axioms ?? []).filter { !allowed.contains($0) }
+            if !extra.isEmpty {
+                findings.append(
+                    finding(
+                        .proofAdmitted,
+                        "\(annotation.reference) rests on \(extra.joined(separator: ", ")), outside the allowed axioms"
+                    )
+                )
+            }
+            if let lock, let statement = declaration.statement, let locked = lock.statements[annotation.reference],
+                locked != statement
+            {
+                findings.append(
+                    finding(
+                        .proofChanged,
+                        "\(annotation.reference) changed since the lock: re-read \(annotation.declaration ?? "the code") against it, then run with --write-lock"
+                    )
+                )
+            }
+        }
+        let cited = Set(annotations.map(\.reference))
+        for required in configuration.require where !cited.contains(required) {
+            findings.append(ProofFinding(rule: .proofUncited, message: "\(required) is required and no code cites it"))
+        }
+        return findings.sorted {
+            ($0.path ?? "", $0.line ?? 0, $0.column ?? 0, $0.rule.rawValue) < (
+                $1.path ?? "", $1.line ?? 0, $1.column ?? 0, $1.rule.rawValue
+            )
+        }
+    }
+
+    /// The lock for the cited statements as they are now.
+    public static func lock(annotations: [ProofAnnotation], facts: [String: ProofFacts]) -> ProofLock {
+        var statements: [String: String] = [:]
+        for annotation in annotations {
+            if let statement = facts[annotation.prover]?.declarations[annotation.name]?.statement {
+                statements[annotation.reference] = statement
+            }
+        }
+        return ProofLock(statements: statements)
+    }
+}
+
+/// A key the configuration does not know fails the run: a typo never quietly turns a check off.
+enum UnknownKeys {
+    struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    static func reject(in decoder: any Decoder, known: [String], within object: String) throws {
+        let container = try decoder.container(keyedBy: AnyKey.self)
+        if let unknown = container.allKeys.map(\.stringValue).filter({ !known.contains($0) }).sorted().first {
+            throw DecodingError.dataCorruptedError(
+                forKey: AnyKey(stringValue: unknown),
+                in: container,
+                debugDescription: "unknown key \"\(object).\(unknown)\""
+            )
+        }
+    }
+}

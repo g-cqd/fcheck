@@ -30,6 +30,8 @@ public struct Configuration: Codable, Sendable, Equatable {
     /// the active `#if` clauses are modelled (analyzerkit ADR-0029); without, every clause is.
     public var defines: [String]
     public var platforms: [String]
+    /// Where the formal statements are, for `fcheck proofs`; nil when the file sets none up.
+    public var proofs: ProofConfiguration?
 
     /// ``defines`` and ``platforms`` as analyzerkit reads them.
     public var conditions: CompilationConditions {
@@ -54,7 +56,7 @@ public struct Configuration: Codable, Sendable, Equatable {
 
     public static let `default` = Configuration()
 
-    private enum CodingKeys: String, CodingKey { case disable, severity, exclude, defines, platforms }
+    private enum CodingKeys: String, CodingKey { case disable, severity, exclude, defines, platforms, proofs }
     private enum RegionKeys: String, CodingKey { case includeRegions, excludeRegions }
 
     public init(from decoder: any Decoder) throws {
@@ -76,6 +78,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         exclude = try values.decodeIfPresent([String].self, forKey: .exclude) ?? []
         defines = try values.decodeIfPresent([String].self, forKey: .defines) ?? []
         platforms = try values.decodeIfPresent([String].self, forKey: .platforms) ?? []
+        proofs = try values.decodeIfPresent(ProofConfiguration.self, forKey: .proofs)
         let regionValues = try decoder.container(keyedBy: RegionKeys.self)
         do {
             regions = try RegionSelection(
@@ -101,6 +104,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         try values.encode(exclude, forKey: .exclude)
         if !defines.isEmpty { try values.encode(defines.sorted(), forKey: .defines) }
         if !platforms.isEmpty { try values.encode(platforms.sorted(), forKey: .platforms) }
+        try values.encodeIfPresent(proofs, forKey: .proofs)
     }
 
     /// Why a configuration file was not used.
@@ -129,7 +133,7 @@ public struct Configuration: Codable, Sendable, Equatable {
     public static let sharedReading = SharedConfiguration.Tool(
         name: ToolInfo.name,
         fileName: ".fcheck.json",
-        keys: ["disable", "severity"]
+        keys: ["disable", "severity", "proofs"]
     )
 
     /// The configuration of a run: `explicit` (`--config`) or the configuration directory's `.swift-analyzers.json` and
