@@ -1,80 +1,61 @@
 public import ProjectModel
 
-/// A rule fcheck can report.
+/// fcheck's model rules: what `check` reports.
 public enum RuleID: String, CaseIterable, Codable, Sendable {
-    /// A handle that is acquired and not released, handed on or returned on some path out of the function.
-    case leakOnExit = "leak-on-exit"
-    /// A file replaced by a rename without its bytes, or its directory, having been flushed.
-    case replaceNotDurable = "replace-not-durable"
-    /// Bytes cut at a count and decoded as text, which splits a character that straddles the cut.
-    case cutThenDecode = "cut-then-decode"
+    case reentrancy
+    case lockGap = "lock-gap"
+    case staleIndex = "stale-index"
 
-    /// The obligation's shape: what kind of promise the rule checks.
-    public var shape: String {
+    /// A finding that traps is an error; the interleavings are warnings.
+    public var defaultSeverity: Severity {
         switch self {
-        case .leakOnExit: "pairing"
-        case .replaceNotDurable: "ordering"
-        case .cutThenDecode: "bounds"
+        case .reentrancy, .lockGap: .warning
+        case .staleIndex: .error
         }
     }
 
-    /// How sure a finding is. L0 is path analysis on the function's control-flow graph, with no solver: exact for
-    /// the paths it models, silent about the rest.
-    public var evidence: String { "L0" }
-
-    public var defaultSeverity: Severity { .warning }
-
+    /// One line, for the catalogue.
     public var summary: String {
         switch self {
-        case .leakOnExit: "a descriptor or handle is not closed, handed on or returned on some path out of the function"
-        case .replaceNotDurable: "a rename replaces a file whose bytes, or whose directory, were not flushed"
-        case .cutThenDecode: "bytes cut at a count are decoded as text, splitting a character that straddles the cut"
+        case .reentrancy:
+            "An actor method checks a member, awaits, then writes the member without checking it again."
+        case .lockGap:
+            "A method checks a member and writes it without one lock held across both, in a type that takes locks."
+        case .staleIndex:
+            "An actor method takes an index into a member collection, awaits, then uses the index on that member."
         }
     }
 
-    /// What the rule says and how to satisfy it, for `fcheck explain`.
+    /// What the rule requires and how to satisfy it.
     public var explanation: String {
         switch self {
-        case .leakOnExit:
+        case .reentrancy:
             """
-            When a function acquires a handle it must, on every path out (return, throw, end of body), close it, hand it \
-            to something that owns it, or return it. The paths include the ones a `try` takes when it throws and the \
-            ones a `defer` runs on.
+            An actor (or a global-actor type) runs a method without interruption only between suspension points. \
+            When an `await` returns, other calls may have run and changed the member the method checked before it, \
+            so the write that follows rests on a check that may no longer hold.
 
-            Acquisitions are `open`, `FileDescriptor.open`, `socket`, `dup`, `opendir`, `fopen` and the like, and any \
-            function of the corpus that returns one. Handing on is passing the handle to a call that is not a plain \
-            system call on it, storing it, or returning it. Add to the list in `.fcheck.json` under `resources`.
-
-            A pair begun on a receiver or an argument is ended the same way, by its release only: \
-            `session.beginConfiguration()` by `commitConfiguration()`, `device.lockForConfiguration()` by \
-            `unlockForConfiguration()`, `CVPixelBufferLockBaseAddress(b, …)` by `CVPixelBufferUnlockBaseAddress(b, …)`. \
-            Passing the receiver to a call does not end it. Configure more with `"holds": "receiver"` or \
-            `"firstArgument"`. Fix: end it in a `defer` right after it begins.
-
-            Fix: close it in a `defer` placed right after the acquisition, or close it in the branch that fails.
+            Check the member again after the `await`, or move the check and the write to the same side of it, or \
+            claim the state before suspending (set a phase, then await).
             """
-        case .replaceNotDurable:
+        case .lockGap:
             """
-            Replacing a file atomically is four steps in an order: write the new bytes, flush them, rename over the \
-            old file, flush the directory. A rename of unflushed bytes can leave an empty or partial file after a crash. \
-            A rename not followed by a directory flush can bring the old file back, which matters most where the file \
-            holds a single-use token.
+            A type that guards its state with a lock checks a member under one acquisition, or none, and writes it \
+            under another. Between the two, another thread may take the lock and change the member, so the write \
+            rests on a check that may no longer hold.
 
-            A flush is `fsync`, `fdatasync`, `fcntl(_, F_FULLFSYNC)`, a `sync` method, or any call whose name contains \
-            `flush`. Add names under `flush` in `.fcheck.json`.
-
-            Fix: flush the descriptor before the rename, and the directory after it, or call the helper that does.
+            Hold one lock across the check and the write (`lock.withLock { if !ready { ready = true } }`), or check \
+            again inside the scope that writes.
             """
-        case .cutThenDecode:
+        case .staleIndex:
             """
-            `String(decoding: bytes.prefix(n), as: UTF8.self)` replaces an incomplete character at the cut with U+FFFD, \
-            so valid text printed by a program is shown to a reader with replacement characters in it. The same holds for \
-            a suffix and for any slice whose bounds are counts of bytes. `String(data:encoding: .utf8)`, \
-            `String(bytes:encoding: .utf8)` and `String(s.utf16.prefix(n))` of such a cut return nil instead, so the \
-            whole text is lost, usually behind a `?? ""`.
+            An index found before an `await` (`firstIndex`, `lastIndex`, `indices`, or arithmetic on one) says where \
+            an element was. While the method is suspended, other calls may insert, remove or replace elements, so \
+            after the `await` the index may name another element, or none: a subscript or `replaceSubrange` with it \
+            then changes the wrong element or traps.
 
-            Fix: move the cut back to a character boundary (a byte that is not `0b10xxxxxx`), or decode the whole \
-            buffer and cut the string.
+            Look the index up again by identity after the `await` (`firstIndex(where: { $0.id == id })`), and leave \
+            when it is gone.
             """
         }
     }

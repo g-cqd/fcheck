@@ -28,7 +28,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/analyzerkit.git",
-            revision: "b570f6a9dc8f1ebb15dee561ffa6b1bcd0f67d08"
+            revision: "f0eeda71d86741ef13164a559fe9c7e3b8cac3a1"
         ),
     ],
     targets: [
@@ -37,14 +37,14 @@ let package = Package(
             dependencies: [
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
-                .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "ProjectModel", package: "analyzerkit"),
-                .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
                 .product(name: "SourceCorpus", package: "analyzerkit"),
-                .product(name: "Suppression", package: "analyzerkit"),
                 .product(name: "CorpusScan", package: "analyzerkit"),
-                .product(name: "ReportSupport", package: "analyzerkit"),
                 .product(name: "ControlFlow", package: "analyzerkit"),
+                .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
+                .product(name: "ReportSupport", package: "analyzerkit"),
+                .product(name: "Suppression", package: "analyzerkit"),
+                .product(name: "AemiJSON", package: "AemiJSON"),
             ],
             swiftSettings: strictSwiftSettings
         ),
@@ -52,12 +52,14 @@ let package = Package(
             name: "fcheck",
             dependencies: [
                 "FCheckCore",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "SystemPackage", package: "swift-system"),
                 .product(name: "AnalyzerCLI", package: "analyzerkit"),
-                .product(name: "SourceCorpus", package: "analyzerkit"),
+                .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
+                .product(name: "CorpusScan", package: "analyzerkit"),
                 .product(name: "ProjectModel", package: "analyzerkit"),
                 .product(name: "ReportSupport", package: "analyzerkit"),
+                .product(name: "SourceCorpus", package: "analyzerkit"),
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "SystemPackage", package: "swift-system"),
             ],
             swiftSettings: strictSwiftSettings
         ),
@@ -66,8 +68,8 @@ let package = Package(
             dependencies: [
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
+                .product(name: "CorpusScan", package: "analyzerkit"),
                 .product(name: "ProjectModel", package: "analyzerkit"),
-                .product(name: "SourceCorpus", package: "analyzerkit"),
             ],
             exclude: ["Goldens"],
             swiftSettings: strictSwiftSettings

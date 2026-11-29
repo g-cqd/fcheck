@@ -1,91 +1,62 @@
-import Suppression
-import SwiftSyntax
+internal import SourceCorpus
+internal import Suppression
+internal import SwiftParser
+internal import SwiftSyntax
 
-/// One parsed `@fc:` or `@fcheck:` comment.
+/// `// @fc:` and `// @fcheck:` comments (and `@modeler:`, `@md:`) (analyzerkit's shared grammar): `accept [rules] [-- reason]` on the line and
+/// the next, `accept:this`, `accept:next`, `disable [rules]` … `enable [rules]`.
 ///
-/// ```
-/// // @fc:accept [rules] [-- reason]        this line and the next
-/// // @fc:accept:this [rules] [-- reason]   this line only
-/// // @fc:accept:next [rules] [-- reason]   the next line only
-/// // @fc:disable [rules]                   from here to `enable`, or to the end of the file
-/// // @fc:enable [rules]
-/// ```
-/// Rules are separated by commas or spaces; none, or `all`, means every rule. A directive that names only rules
-/// this version does not know suppresses nothing.
-public struct Directive: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable {
-        case accept, acceptThis, acceptNext, disable, enable
-    }
-
-    /// Empty means every rule.
-    public let rules: [RuleID]
-    public let kind: Kind
-    public let line: Int
-    public let reason: String?
-
-    public init(rules: [RuleID], kind: Kind, line: Int, reason: String?) {
-        self.rules = rules
-        self.kind = kind
-        self.line = line
-        self.reason = reason
-    }
-
-    static let namespaces = ["fc:", "fcheck:"]
-
-    /// The directive in `comment`, or nil when it is not one.
-    static func parse(comment: String, line: Int) -> Directive? {
-        guard let directive = grammar.parse(comment: comment, line: line, rule: RuleID.init(rawValue:)) else {
-            return nil
-        }
-        return Self(
-            rules: directive.rules,
-            kind: Kind(shared: directive.kind),
-            line: directive.line,
-            reason: directive.reason
-        )
-    }
-
+/// Read only from the files that have findings, when `check` runs, so the cached facts stay what they were.
+enum Suppressions {
+    /// `modeler:` and `md:`, from when these checks were the modeler tool, are still read.
+    static let namespaces = ["fc:", "fcheck:", "modeler:", "md:"]
     private static let grammar = DirectiveGrammar(namespaces: namespaces)
 
-    /// Every directive in comments, after analyzerkit's byte pre-filter, in source order.
-    static func scan(_ tree: SourceFileSyntax, converter: SourceLocationConverter) -> [Directive] {
-        grammar.scan(tree: tree, converter: converter, parse: parse)
+    /// For each finding not suppressed, nil; for a suppressed one, the reason the comment gave (or an empty reason).
+    static func split(_ findings: [Finding]) -> (kept: [Finding], suppressed: [(Finding, String?)]) {
+        var tables: [String: SuppressionTable<RuleID>] = [:]
+        var kept: [Finding] = []
+        var suppressed: [(Finding, String?)] = []
+        for finding in findings {
+            let table = tables[finding.path] ?? table(for: finding.path)
+            tables[finding.path] = table
+            if let reason = table.suppression(for: finding.rule, line: finding.line) {
+                suppressed.append((finding, reason))
+            } else {
+                kept.append(finding)
+            }
+        }
+        return (kept, suppressed)
     }
 
-    fileprivate var shared: Suppression.Directive<RuleID> {
-        Suppression.Directive(rules: rules, kind: kind.shared, line: line, reason: reason)
+    private static func table(for path: String) -> SuppressionTable<RuleID> {
+        guard let bytes = try? BoundedFileReader.read(path: path, cap: BoundedFileReader.sourceByteCap),
+            grammar.containsMarker(String(decoding: bytes, as: UTF8.self))
+        else { return SuppressionTable(directives: []) }
+        let tree = Parser.parse(source: String(decoding: bytes, as: UTF8.self))
+        let converter = SourceLocationConverter(fileName: path, tree: tree)
+        let directives = grammar.scan(tree: tree, converter: converter) { comment, line in
+            grammar.parse(comment: comment, line: line, rule: RuleID.init(rawValue:))
+        }
+        return SuppressionTable(directives: directives)
     }
 }
 
-extension Directive.Kind {
-    fileprivate init(shared: DirectiveKind) {
-        switch shared {
-        case .accept: self = .accept
-        case .acceptThis: self = .acceptThis
-        case .acceptNext: self = .acceptNext
-        case .regionDisable: self = .disable
-        case .regionEnable: self = .enable
-        }
-    }
-    fileprivate var shared: DirectiveKind {
-        switch self {
-        case .accept: .accept
-        case .acceptThis: .acceptThis
-        case .acceptNext: .acceptNext
-        case .disable: .regionDisable
-        case .enable: .regionEnable
-        }
-    }
-}
+/// What `check` found in a model.
+public struct CheckResult: Sendable {
+    /// Not suppressed, in report order.
+    public let findings: [Finding]
+    public let suppressed: [(finding: Finding, reason: String?)]
 
-/// Wire-compatible facade over analyzerkit's shared line/region suppression table.
-public struct SuppressionTable: Sendable {
-    private let table: Suppression.SuppressionTable<RuleID>
-    public init(directives: [Directive]) {
-        table = Suppression.SuppressionTable(directives: directives.map(\.shared))
-    }
-    /// nil: not suppressed; .some(nil): suppressed without a reason; .some(reason): suppressed with a reason.
-    public func suppression(of rule: RuleID, at line: Int) -> String?? {
-        table.suppression(for: rule, line: line)
+    /// The findings of the rules `configuration` keeps, with its severities, less those a comment suppresses.
+    public init(_ facts: ModelFacts, configuration: Configuration) {
+        let all = ReentrancyAnalysis.findings(in: facts).map { finding in
+            Finding(finding, severity: configuration.severity(of: finding.kind.rule))
+        }
+        .filter { configuration.isEnabled($0.rule) }
+        .sorted(by: Finding.ordered)
+        let split = Suppressions.split(all)
+        findings = split.kept
+        suppressed = split.suppressed.map { (finding: $0.0, reason: $0.1) }
     }
 }

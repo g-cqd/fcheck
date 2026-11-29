@@ -1,18 +1,18 @@
 import Foundation
 import Testing
 
-/// The exit status of `analyze` in each scenario ADR-0018 fixes for every analyzer (analyzerkit roadmap 0013). The
+/// The exit status of `check` in each scenario ADR-0018 fixes for every analyzer (analyzerkit roadmap 0013). The
 /// same table runs in each tool; a row this tool cannot express (no configuration file, no severities) is left out.
 @Suite(.serialized) struct ExitCodeContractTests {
     private static let tool = "fcheck"
-    private static let subcommand = "analyze"
+    private static let subcommand = "check"
     /// One file with exactly one finding of `rule`.
     private static let finding =
-        "func leaks(_ p: String) throws {\n    let d = open(p, 0)\n    try work()\n    close(d)\n}\n"
-    private static let rule: String? = "leak-on-exit"
+        "actor Counter {\n    var value = 0\n    func bump() async {\n        if value == 0 {\n            await work()\n            value = 1\n        }\n    }\n    func work() async {}\n}\n"
+    private static let rule: String? = "reentrancy"
     /// A configuration giving `rule` a severity, or nil when the tool has no configuration file.
     private static func configuration(severity: String) -> String? {
-        #"{"severity": {"leak-on-exit": "\#(severity)"}}"#
+        #"{"severity": {"reentrancy": "\#(severity)"}}"#
     }
     private static let cacheFlags: [String] = ["--no-cache"]
     private static let hasBaseline = true

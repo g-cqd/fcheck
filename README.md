@@ -1,35 +1,40 @@
 # fcheck
 
-Checks that Swift code keeps its obligations on **every path out of a function**, including the paths a `try` and a `defer` take.
-The compiler, SwiftLint and the other analyzers ask whether code is well formed, unused, leaking references or copied. fcheck asks
-whether a function that opens something closes it when a later step throws, whether replacing a file is durable, and whether text
-is cut inside a character.
+Models Swift code and checks it. fcheck reads source with [swift-syntax](https://github.com/swiftlang/swift-syntax) and
+extracts the types, their members, and what each method body does to them. From that it writes class and state
+diagrams, a TLA+ module that [TLC](https://github.com/tlaplus/tlaplus) can explore, and checks for races an `await` or a
+lock makes possible.
 
 ```swift
-func size(of path: String) throws -> Int {
-    let fd = open(path, O_RDONLY)
-    try check(path)  // leak-on-exit: if this throws, `fd` is never closed
-    var info = stat()
-    fstat(fd, &info)
-    close(fd)
-    return Int(info.st_size)
+actor Session {
+    var state = State.idle
+
+    func start() async {
+        guard state == .idle else { return }
+        await connect()       // another caller can run here
+        state = .running      // reentrancy: `state` was checked before the await and is written without a new check
+    }
 }
 ```
 
-## What it checks
-
-| Rule | The obligation |
+| Command | Output |
 | --- | --- |
-| `leak-on-exit` | A descriptor or handle is closed, handed on or returned on every path out; a begun pair is ended. |
-| `replace-not-durable` | A `rename` over a file comes after a flush of the bytes and before a flush of the directory. |
-| `cut-then-decode` | Bytes cut at a count are not decoded in a way that splits a character. |
+| `fcheck classes` | A Mermaid class diagram. |
+| `fcheck states` | A Mermaid state diagram for each enum-valued member the code assigns. |
+| `fcheck tla --type T` | A TLA+ module and TLC configuration for one type. |
+| `fcheck check` | Findings: `reentrancy`, `lock-gap`, `stale-index`. |
+| `fcheck facts` | Everything above as JSON. |
 
-Every finding carries the path through the function that breaks the obligation, and says how sure it is. See [Rules](docs/rules.md).
+The TLA+ model over-approximates: TLC can show a trace the code can follow, and cannot prove the code correct.
+
+fcheck 0.5 is modeler under a new name. The checks fcheck had before (`leak-on-exit` and two others) are now
+[`arcleak obligations`](https://github.com/g-cqd/arcleak/blob/main/docs/obligations.md); see
+[moving](docs/README.md#moving-from-modeler-or-from-fcheck-before-05).
 
 ## Install
 
-Download an archive from the [releases](https://github.com/g-cqd/fcheck/releases), or build with Swift 6.4 on macOS 15 or later,
-or Linux:
+Download an archive from the [releases](https://github.com/g-cqd/fcheck/releases), or build with Swift 6.4 on macOS 15
+or later, or Linux:
 
 ```sh
 swift build -c release
@@ -39,30 +44,24 @@ cp .build/release/fcheck /usr/local/bin/
 ## Use
 
 ```sh
-fcheck analyze Sources                       # diagnostics in Xcode's format, with the witness path as notes
-fcheck analyze Sources --format sarif --strict
-fcheck analyze Sources --rules leak-on-exit,replace-not-durable
-fcheck explain replace-not-durable           # the obligation and the usual fix
+fcheck check Sources
+fcheck states Sources --type Session
+fcheck tla Sources --type Session --output Model && tlc -config Model/SessionModel.cfg Model/SessionModel.tla
 ```
-
-`--baseline` and `--write-baseline` adopt a rule on code that already breaks it. `--only` and `--only-from` report some files of a
-corpus that is still analyzed whole. Exit codes and reports are those of [the other analyzers](docs/README.md).
 
 ## Learn more
 
-[User guide](docs/README.md): rules, configuration, suppression.
+[User guide](docs/README.md): commands, the TLA+ model, configuration.
 
-fcheck is one of a family of analyzers with the same options and reports:
-[arcleak](https://github.com/g-cqd/arcleak), [deadwood](https://github.com/g-cqd/deadwood), [dolly](https://github.com/g-cqd/dolly)
-and [modeler](https://github.com/g-cqd/modeler).
-
-[MIT](LICENSE)
+fcheck is one of a family of analyzers with the same options and reports: [arcleak](https://github.com/g-cqd/arcleak),
+[deadwood](https://github.com/g-cqd/deadwood) and [dolly](https://github.com/g-cqd/dolly).
 
 ## Contributing & Security
 
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
-- [License](LICENSE)
+- [License](LICENSE) (MIT)
+
 ## Privacy & Verification
 
 - **Privacy:** `fcheck` runs 100% offline with zero network calls, zero telemetry, and zero personal data collection. See [`PRIVACY.md`](PRIVACY.md).
