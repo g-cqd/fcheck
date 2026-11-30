@@ -1,5 +1,5 @@
 {
-  "originHash" : "a430812db38dbef7e51a0057e887df8c7be9929df4d16ddfb395dd5d871e1664",
+  "originHash" : "de60c5bfcdae39257f9728123b10dc7c31d64483acbbf60839769b6c460e5c93",
   "pins" : [
     {
       "identity" : "aemi",
@@ -38,7 +38,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/analyzerkit.git",
       "state" : {
-        "revision" : "d59eed1cd23516b057f7e88fb1966befd26df7be"
+        "revision" : "7089a3e113b77f35d9c8f9783e2a4452f0e22275"
       }
     },
     {
@@ -72,8 +72,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-collections.git",
       "state" : {
-        "revision" : "f96b909e1a9e469620bc5037c1e24e00153f376f",
-        "version" : "1.7.5"
+        "revision" : "88754449ab766a739610b660e117762115fabc9c",
+        "version" : "1.7.6"
       }
     },
     {
@@ -126,8 +126,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-system.git",
       "state" : {
-        "revision" : "869129b7bf4ecc57b97d0193ad29690ca2134750",
-        "version" : "1.8.1"
+        "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
+        "version" : "1.9.0"
       }
     }
   ],
