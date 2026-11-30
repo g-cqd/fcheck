@@ -247,14 +247,6 @@ public enum ReentrancyAnalysis {
 
     // MARK: - Lock gaps
 
-    /// A name that says the method runs with its caller's lock held: ending in `WithLock`, `Locked` or `UnderLock`, or
-    /// starting with `locked` or `_locked`.
-    static func callerHoldsLock(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return ["withlock", "locked", "underlock", "holdinglock"].contains(where: lower.hasSuffix)
-            || lower.hasPrefix("locked") || lower.hasPrefix("_locked")
-    }
-
     private struct Check: Hashable {
         let line: Int
         /// The outermost `withLock` scope of the check (its `acquire`'s index), or the check's own index outside one.
