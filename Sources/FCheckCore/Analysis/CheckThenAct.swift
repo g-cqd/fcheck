@@ -20,7 +20,7 @@ public import Summaries
 ///   backing off on a check of it first, which can undo the claim while this one is suspended
 ///   (``InterleavingKind/claimedAwait``); a deferred write that releases the call's own claim is not reported.
 public enum CheckThenAct {
-    public struct Result: Sendable {
+    public struct Result: Sendable, Codable {
         public let findings: [ReentrancyFinding]
         /// Functions with a dependent write the analysis could not decide, counted, never guessed: a call to nothing
         /// known between the read and the write (it may release a lock the walk cannot see), or before the method's

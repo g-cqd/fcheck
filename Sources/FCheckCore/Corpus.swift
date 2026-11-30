@@ -28,6 +28,8 @@ public enum Corpus {
         public let timings: [String: Double]
         /// The files modelled, sorted: what the causal rules read again in full.
         public let paths: [String]
+        /// Per-file content fingerprints from the scan, used to key corpus-level summary caches.
+        public let fingerprints: [(path: String, fingerprint: String)]
     }
 
     /// Reads, parses and merges every Swift file under `paths`, reusing cached facts for unchanged files.
@@ -78,6 +80,7 @@ public enum Corpus {
             FactsExtractor.extract(bytes: bytes, path: path, classification: classification, conditions: conditions)
         }
         var kept: [FileFacts] = []
+        var fingerprints: [(path: String, fingerprint: String)] = []
         var unreadable: [String: String] = [:]
         var degraded: [String: String] = [:]
         var count = 0
@@ -93,6 +96,7 @@ public enum Corpus {
                 degraded[file.path] = reason
             } else if let facts = file.facts {
                 kept.append(facts)
+                if let fp = file.fingerprint { fingerprints.append((path: file.path, fingerprint: fp)) }
             }
         }
         return Report(
@@ -104,7 +108,8 @@ public enum Corpus {
             cacheNote: scan.cacheLoadFailure,
             classificationIssues: classification.issues(for: included.map(SourcePath.canonical)),
             timings: ["discover": seconds(discovered - started), "scan": seconds(ContinuousClock.now - discovered)],
-            paths: kept.map(\.path).sorted()
+            paths: kept.map(\.path).sorted(),
+            fingerprints: fingerprints
         )
     }
 

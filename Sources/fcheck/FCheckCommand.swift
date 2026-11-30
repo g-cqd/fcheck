@@ -142,7 +142,7 @@ struct CorpusOptions: ParsableArguments {
     }
 
     /// The cache's root (`--cache-path`, or the user cache directory) and the workspace the run serves (ADR-0011).
-    private func cacheLocation() -> CacheLocation {
+    func cacheLocation() -> CacheLocation {
         let environment = ProcessInfo.processInfo.environment
         let root =
             cache.cachePath.map(SourcePath.absolute)

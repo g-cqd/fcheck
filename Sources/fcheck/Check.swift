@@ -1,5 +1,6 @@
 import AnalyzerCLI
 import ArgumentParser
+import CorpusScan
 import FCheckCore
 import ProjectModel
 import ReportSupport
@@ -59,16 +60,49 @@ struct Check: AsyncParsableCommand {
         }
         let started = ContinuousClock.now
         let loaded = try await corpus.load(configuration, verbose: output.verbose, quiet: output.quiet)
-        // The check-then-act rules read the modelled files again in full (analyzerkit ADR-0034).
-        let sources = loaded.paths.compactMap { path in
-            (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
+        // Warm-cache CheckThenAct (Program + Summaries) keyed by all modelled file fingerprints + conditions +
+        // executorTests + build identity. Any file or configuration change misses and recomputes cleanly.
+        let causal: CheckThenAct.Result
+        let cacheLocation = corpus.cache.noCache ? nil : corpus.cacheLocation()
+        let cacheKey: String? =
+            if cacheLocation != nil,
+                let identity = CacheIdentity.current(tool: ToolInfo.name, version: ToolInfo.version),
+                loaded.fingerprints.count == loaded.paths.count
+            {
+                CorpusResultCache.key(
+                    identity: identity,
+                    pass: "check-then-act-v1",
+                    salt:
+                        "defines=\(configuration.conditions.defines.sorted());platforms=\(configuration.conditions.platforms.sorted());exec=\(configuration.executorTests.map { "\($0.protocol).\($0.requirement)" }.sorted())",
+                    fileFingerprints: loaded.fingerprints
+                )
+            } else {
+                nil
+            }
+        if let cacheLocation, let cacheKey,
+            let cached = CorpusResultCache.load(
+                CheckThenAct.Result.self,
+                from: cacheLocation,
+                pass: "check-then-act-v1",
+                key: cacheKey
+            )
+        {
+            causal = cached
+        } else {
+            // The check-then-act rules read the modelled files again in full (analyzerkit ADR-0034).
+            let sources = loaded.paths.compactMap { path in
+                (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
+            }
+            let program = Program(
+                sources: sources,
+                conditions: configuration.conditions,
+                executorTests: configuration.executorTests
+            )
+            causal = CheckThenAct.analyze(program)
+            if let cacheLocation, let cacheKey {
+                CorpusResultCache.save(causal, to: cacheLocation, pass: "check-then-act-v1", key: cacheKey)
+            }
         }
-        let program = Program(
-            sources: sources,
-            conditions: configuration.conditions,
-            executorTests: configuration.executorTests
-        )
-        let causal = CheckThenAct.analyze(program)
         if causal.inconclusive > 0 {
             note("\(ToolInfo.name): \(causal.inconclusive) method(s) with a write the analysis could not decide")
         }
