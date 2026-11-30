@@ -30,8 +30,14 @@ public struct Finding: Codable, Sendable, Hashable {
                 "\(function) checks '\(finding.property)' at line \(finding.checkLine), awaits \(finding.awaited) at "
                 + "line \(finding.suspendLine), then writes it without checking again; another call may have changed it"
         case .claimedAwait:
+            let claimed =
+                if let sibling = finding.claimProperty, sibling != finding.property {
+                    "claims '\(sibling)'"
+                } else {
+                    "claims it"
+                }
             message =
-                "\(function) checks '\(finding.property)' at line \(finding.checkLine) and claims it at line "
+                "\(function) checks '\(finding.property)' at line \(finding.checkLine) and \(claimed) at line "
                 + "\(finding.claimLine ?? finding.checkLine), awaits \(finding.awaited) at line \(finding.suspendLine), then "
                 + "writes it; \(Self.writers(finding.writers ?? [])) and may run during the await"
         case .lockGap:

@@ -321,4 +321,98 @@ import Testing
         #expect(result.findings.isEmpty)
         #expect(result.inconclusive == 1)
     }
+    @Test func `a write inside an early-return branch is never mistaken for a claim (Issue 5)`() {
+        // Even with NO other writer (`resetAll` absent), the write in `if let hit { ... return }` runs on a mutually
+        // exclusive path from the `await` below, so the real reentrancy bug MUST still be reported as `.await`.
+        let found = findings(
+            """
+            actor IconCache {
+                private var items: [String: Int] = [:]
+                func fetch(_ key: String) async -> Int {
+                    if let hit = items[key] {
+                        items[key] = hit
+                        return hit
+                    }
+                    let value = await load(key)
+                    items[key] = value
+                    return value
+                }
+                private func load(_ key: String) async -> Int { 1 }
+            }
+            """
+        )
+        #expect(found.count == 1)
+        #expect(found.first?.kind == .await)
+        #expect(found.first?.claimLine == nil)
+    }
+
+    @Test func `a write to a different member in a branch is not a claim on the target (Issue 6)`() {
+        let found = findings(
+            """
+            actor Pager {
+                private var lastPage = 0
+                private var maxPages = 10
+                func load(_ page: Int) async {
+                    if page < maxPages {
+                        lastPage = page
+                        await fetch(page)
+                        maxPages = page + 1
+                    }
+                }
+                private func fetch(_ page: Int) async {}
+            }
+            """
+        )
+        #expect(found.count == 1)
+        #expect(found.first?.property == "maxPages")
+        #expect(found.first?.kind == .await)
+        #expect(found.first?.claimLine == nil)
+    }
+
+    @Test func `a post-await re-check via a synchronous helper predicate suppresses reentrancy (Issue 4)`() {
+        let found = findings(
+            """
+            actor UploadQueue {
+                private var pending: Set<Int> = []
+                private func isStillPending(_ id: Int) -> Bool { pending.contains(id) }
+                func run(_ id: Int) async {
+                    guard isStillPending(id) else { return }
+                    await upload(id)
+                    guard isStillPending(id) else { return }
+                    pending.remove(id)
+                }
+                private func upload(_ id: Int) async {}
+            }
+            """
+        )
+        #expect(found.isEmpty)
+    }
+
+    @Test func `a generation-token guard suppresses reentrancy iff every other writer bumps the token (Issue 3)`() {
+        let safe = """
+            @MainActor final class Pagination {
+                private var seq = 0
+                private var items: [Int] = []
+                func loadMore() async {
+                    guard items.count < 100 else { return }
+                    seq += 1
+                    let token = seq
+                    let page = await fetch()
+                    guard token == seq else { return }
+                    items.append(contentsOf: page)
+                }
+                func reset() {
+                    seq += 1
+                    items.removeAll()
+                }
+                private func fetch() async -> [Int] { [] }
+            }
+            """
+        #expect(findings(safe).isEmpty)
+
+        // If `reset()` forgets to bump `seq`, the generation guard does NOT protect against it.
+        let unsafe = safe.replacingOccurrences(of: "seq += 1\n        items.removeAll()", with: "items.removeAll()")
+        #expect(findings(unsafe).map(\.property) == ["items"])
+    }
+
 }

@@ -18,6 +18,9 @@ public struct ReentrancyFinding: Codable, Sendable, Hashable {
     public let awaited: String
     /// For ``InterleavingKind/claimedAwait``: the line of the write that claimed the member before the `await`.
     public let claimLine: Int?
+    /// For ``InterleavingKind/claimedAwait``: the member that was claimed, when it is a sibling guard (e.g.
+    /// `isLoading`) rather than ``property`` itself.
+    public let claimProperty: String?
     /// For ``InterleavingKind/claimedAwait``: the other methods of the type that write the member.
     public let writers: [String]?
 
@@ -32,6 +35,7 @@ public struct ReentrancyFinding: Codable, Sendable, Hashable {
         writeLine: Int,
         awaited: String,
         claimLine: Int? = nil,
+        claimProperty: String? = nil,
         writers: [String]? = nil
     ) {
         self.type = type
@@ -44,6 +48,7 @@ public struct ReentrancyFinding: Codable, Sendable, Hashable {
         self.writeLine = writeLine
         self.awaited = awaited
         self.claimLine = claimLine
+        self.claimProperty = claimProperty
         self.writers = writers
     }
 }

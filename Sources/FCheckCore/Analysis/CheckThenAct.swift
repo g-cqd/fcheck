@@ -41,10 +41,17 @@ public enum CheckThenAct {
             // The methods that can undo a claim on each member: those with a write of it that does not back off on a
             // check of it (a `guard` or `if … { return }` on the member before the write).
             var writers: [String: Set<String>] = [:]
+            // Every method that writes each root at all, and which roots each method writes (for generation-token
+            // verification: every concurrent writer of `target` must also mutate `seq`).
+            var allWriters: [String: Set<String>] = [:]
+            var methodWrites: [String: Set<String>] = [:]
             for function in walked {
+                let sig = Self.signature(function.key)
                 for write in function.accesses where write.kind == .write {
+                    allWriters[write.root, default: []].insert(sig)
+                    methodWrites[sig, default: []].insert(write.root)
                     let backsOff = write.guardedBy.contains { function.accesses[$0].overlaps(write) }
-                    if !backsOff { writers[write.root, default: []].insert(Self.signature(function.key)) }
+                    if !backsOff { writers[write.root, default: []].insert(sig) }
                 }
             }
             // The locks each member is accessed under somewhere in the type: what makes it shared state.
@@ -62,7 +69,9 @@ public enum CheckThenAct {
                     type: type,
                     isolated: isolated,
                     guardedBy: guardedBy,
-                    writers: writers
+                    writers: writers,
+                    allWriters: allWriters,
+                    methodWrites: methodWrites
                 )
                 let decided = Self.undecided(found: found, in: function)
                 if decided.undecided { inconclusive += 1 }
@@ -77,7 +86,9 @@ public enum CheckThenAct {
         type: String,
         isolated: Bool,
         guardedBy: [String: Set<Region>],
-        writers: [String: Set<String>]
+        writers: [String: Set<String>],
+        allWriters: [String: Set<String>],
+        methodWrites: [String: Set<String>]
     ) -> [ReentrancyFinding] {
         let signature = Self.signature(function.key)
         var found: [ReentrancyFinding] = []
@@ -95,22 +106,80 @@ public enum CheckThenAct {
             let released = crossed.contains { $0.kind == .release }
             let shared = (suspended && isolated) || (released && !(guardedBy[write.root] ?? []).isEmpty)
             guard shared else { continue }
-            // A claim: a write, after a read the write depends on and in that read's section, of the state that read
-            // checked (`guard !isLoading && hasMore; isLoading = true`). Reentrant calls stop at the check, so the
-            // dependent write rests on the claim, unless another method writes the claimed state and can undo it.
+            // Generation-token / sequence-number guard (Issue 3):
+            // Before the boundary, this method writes a monotonic token (`seq += 1`) and captures it into a local;
+            // after the boundary (in `write.section`), a guard/branch checks `seq` (`guard token == seq`) so any
+            // interleaving writer invalidates the token. Valid iff every other writer of `write.root` also mutates
+            // `seq` (otherwise another method can change `write.root` without invalidating the token).
+            let currentGuardRoots = Set(
+                write.currentDependencies.compactMap { idx -> String? in
+                    let dep = function.accesses[idx]
+                    return write.guardedBy.contains(idx) || dep.section == write.section ? dep.root : nil
+                }
+            )
+            let tokenGuarded = currentGuardRoots.contains { seqRoot in
+                guard seqRoot != write.root else { return false }
+                let bumpedBeforeBoundary = function.accesses.contains { acc in
+                    acc.kind == .write && !acc.inExitingBranch && acc.root == seqRoot
+                        && acc.section == read.section && acc.id < write.id
+                }
+                let readBeforeBoundary = write.dependsOn.contains { idx in
+                    let dep = function.accesses[idx]
+                    return dep.root == seqRoot && dep.section == read.section
+                }
+                guard bumpedBeforeBoundary && readBeforeBoundary else { return false }
+                let concurrentWriters = (allWriters[write.root] ?? []).subtracting([signature])
+                return concurrentWriters.allSatisfy { other in
+                    methodWrites[other]?.contains(seqRoot) == true
+                }
+            }
+            if tokenGuarded { continue }
+
+            // A claim (Issues 5 & 6): a write on the continuing path (NOT inside an exiting early-return branch, and
+            // strictly before `write` and the first boundary), after a read the write depends on and in that read's
+            // section. Prefer a direct claim on `write` itself; otherwise accept a sibling guard claim (e.g.
+            // `guard !isLoading && hasMore; isLoading = true`) only when the claim's root is guarded by `write.guardedBy`
+            // and check all unguarded writers of BOTH the claimed root and `write.root`.
+            let boundary = crossed.first { suspended ? $0.kind == .suspension : $0.kind == .release }
+            let boundaryLine = boundary?.line ?? write.line
             let dependencies = write.dependsOn.map { function.accesses[$0] }
-            let claim = function.accesses.first { claim in
-                claim.kind == .write
-                    && dependencies.contains { checked in
-                        checked.overlaps(claim) && claim.section == checked.section && claim.id > checked.id
+            func isValidClaim(_ candidate: Access, matching deps: [Access]) -> Bool {
+                candidate.kind == .write && !candidate.inExitingBranch && !candidate.isDeferred
+                    && candidate.id < write.id && candidate.line <= boundaryLine
+                    && deps.contains { checked in
+                        checked.overlaps(candidate) && candidate.section == checked.section && candidate.id > checked.id
                     }
             }
-            let others = claim.map { (writers[$0.root] ?? []).subtracting([signature]).sorted() } ?? []
+            let directClaim = function.accesses.first { candidate in
+                candidate.overlaps(write) && isValidClaim(candidate, matching: dependencies)
+            }
+            let siblingClaim: Access? =
+                directClaim != nil
+                ? nil
+                : function.accesses.first { candidate in
+                    !candidate.overlaps(write)
+                        && dependencies.contains { checked in
+                            write.guardedBy.contains(checked.id) && checked.overlaps(candidate)
+                        }
+                        && isValidClaim(candidate, matching: dependencies)
+                }
+            let claim = directClaim ?? siblingClaim
+            let others: [String]
+            if let claim {
+                var hazards = writers[claim.root] ?? []
+                if !claim.overlaps(write) {
+                    // For a sibling guard (`isLoading` guarding `hasMore`), another method that writes `hasMore`
+                    // without checking `isLoading` also breaks the claim.
+                    hazards.formUnion(writers[write.root] ?? [])
+                }
+                others = hazards.subtracting([signature]).sorted()
+            } else {
+                others = []
+            }
             if claim != nil, others.isEmpty { continue }
             // A deferred write of the claimed state releases this call's own claim when it leaves.
             if let claim, write.isDeferred, claim.overlaps(write) { continue }
             guard reported.insert(write.member).inserted else { continue }
-            let boundary = crossed.first { suspended ? $0.kind == .suspension : $0.kind == .release }
             found.append(
                 ReentrancyFinding(
                     type: type,
@@ -123,6 +192,7 @@ public enum CheckThenAct {
                     writeLine: write.line,
                     awaited: boundary?.detail ?? (suspended ? "await" : "lock released"),
                     claimLine: claim?.line,
+                    claimProperty: claim?.member,
                     writers: claim == nil ? nil : others
                 )
             )
