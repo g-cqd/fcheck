@@ -4,6 +4,7 @@ import FCheckCore
 import ProjectModel
 import ReportSupport
 import SourceCorpus
+import Summaries
 import SystemPackage
 
 #if canImport(FoundationEssentials)
@@ -50,7 +51,16 @@ struct Check: AsyncParsableCommand {
         }
         let started = ContinuousClock.now
         let loaded = try await corpus.load(configuration, verbose: output.verbose, quiet: output.quiet)
-        let checked = CheckResult(loaded.facts, configuration: configuration)
+        var causal: [ReentrancyFinding]?
+        if ProcessInfo.processInfo.environment["FCHECK_CAUSAL"] == "1" {
+            let sources = loaded.paths.compactMap { path in
+                (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
+            }
+            let result = CheckThenAct.analyze(Program(sources: sources, conditions: configuration.conditions))
+            causal = result.findings
+            note("\(ToolInfo.name): \(result.inconclusive) function(s) inconclusive")
+        }
+        let checked = CheckResult(loaded.facts, configuration: configuration, causal: causal)
         var findings = checked.findings
         let root = RepositoryRoot.common(of: findings.map(\.path)) ?? RepositoryRoot.common(of: corpus.input.paths)
         let fingerprint = { (finding: Finding) in finding.fingerprint(root: root) }

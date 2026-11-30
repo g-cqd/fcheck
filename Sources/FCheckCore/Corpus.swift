@@ -26,6 +26,8 @@ public enum Corpus {
         public let classificationIssues: [ClassificationIssue]
         /// Seconds per phase: `discover` (and classify) and `scan`.
         public let timings: [String: Double]
+        /// The files modelled, sorted: what the causal rules read again in full.
+        public let paths: [String]
     }
 
     /// Reads, parses and merges every Swift file under `paths`, reusing cached facts for unchanged files.
@@ -101,7 +103,8 @@ public enum Corpus {
             degraded: degraded,
             cacheNote: scan.cacheLoadFailure,
             classificationIssues: classification.issues(for: included.map(SourcePath.canonical)),
-            timings: ["discover": seconds(discovered - started), "scan": seconds(ContinuousClock.now - discovered)]
+            timings: ["discover": seconds(discovered - started), "scan": seconds(ContinuousClock.now - discovered)],
+            paths: kept.map(\.path).sorted()
         )
     }
 

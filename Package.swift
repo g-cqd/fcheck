@@ -28,13 +28,15 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/analyzerkit.git",
-            revision: "7089a3e113b77f35d9c8f9783e2a4452f0e22275"
+            revision: "33e4d57e706c71ad020b3154bca24d3e7ab67f47"
         ),
     ],
     targets: [
         .target(
             name: "FCheckCore",
             dependencies: [
+                .product(name: "Summaries", package: "analyzerkit"),
+                .product(name: "Primitives", package: "analyzerkit"),
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "ProjectModel", package: "analyzerkit"),
@@ -51,6 +53,7 @@ let package = Package(
         .executableTarget(
             name: "fcheck",
             dependencies: [
+                .product(name: "Summaries", package: "analyzerkit"),
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "AnalyzerCLI", package: "analyzerkit"),
