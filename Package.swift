@@ -24,28 +24,28 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.9.0"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "32d0bf127de787da81b3d606931556317dff5b1d"
+            revision: "b0a21e0f42ee2490931fa12fd0f8e2c78ed3e127"
         ),
         .package(
-            url: "https://github.com/g-cqd/analyzerkit.git",
-            revision: "603c6f2b54538d83d2b00593691a625bbe6eeb55"
+            url: "https://github.com/g-cqd/AnalyzerKit.git",
+            revision: "aee136848623449d931c378d15bd4c3e3f4ac161"
         ),
     ],
     targets: [
         .target(
             name: "FCheckCore",
             dependencies: [
-                .product(name: "Summaries", package: "analyzerkit"),
-                .product(name: "Primitives", package: "analyzerkit"),
+                .product(name: "Summaries", package: "AnalyzerKit"),
+                .product(name: "Primitives", package: "AnalyzerKit"),
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
-                .product(name: "ProjectModel", package: "analyzerkit"),
-                .product(name: "SourceCorpus", package: "analyzerkit"),
-                .product(name: "CorpusScan", package: "analyzerkit"),
-                .product(name: "ControlFlow", package: "analyzerkit"),
-                .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
-                .product(name: "ReportSupport", package: "analyzerkit"),
-                .product(name: "Suppression", package: "analyzerkit"),
+                .product(name: "ProjectModel", package: "AnalyzerKit"),
+                .product(name: "SourceCorpus", package: "AnalyzerKit"),
+                .product(name: "CorpusScan", package: "AnalyzerKit"),
+                .product(name: "ControlFlow", package: "AnalyzerKit"),
+                .product(name: "AnalyzerConfiguration", package: "AnalyzerKit"),
+                .product(name: "ReportSupport", package: "AnalyzerKit"),
+                .product(name: "Suppression", package: "AnalyzerKit"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
             ],
             swiftSettings: strictSwiftSettings
@@ -53,15 +53,15 @@ let package = Package(
         .executableTarget(
             name: "fcheck",
             dependencies: [
-                .product(name: "Summaries", package: "analyzerkit"),
+                .product(name: "Summaries", package: "AnalyzerKit"),
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
-                .product(name: "AnalyzerCLI", package: "analyzerkit"),
-                .product(name: "AnalyzerConfiguration", package: "analyzerkit"),
-                .product(name: "CorpusScan", package: "analyzerkit"),
-                .product(name: "ProjectModel", package: "analyzerkit"),
-                .product(name: "ReportSupport", package: "analyzerkit"),
-                .product(name: "SourceCorpus", package: "analyzerkit"),
+                .product(name: "AnalyzerCLI", package: "AnalyzerKit"),
+                .product(name: "AnalyzerConfiguration", package: "AnalyzerKit"),
+                .product(name: "CorpusScan", package: "AnalyzerKit"),
+                .product(name: "ProjectModel", package: "AnalyzerKit"),
+                .product(name: "ReportSupport", package: "AnalyzerKit"),
+                .product(name: "SourceCorpus", package: "AnalyzerKit"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ],
@@ -72,9 +72,9 @@ let package = Package(
             dependencies: [
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
-                .product(name: "CorpusScan", package: "analyzerkit"),
-                .product(name: "Summaries", package: "analyzerkit"),
-                .product(name: "ProjectModel", package: "analyzerkit"),
+                .product(name: "CorpusScan", package: "AnalyzerKit"),
+                .product(name: "Summaries", package: "AnalyzerKit"),
+                .product(name: "ProjectModel", package: "AnalyzerKit"),
             ],
             exclude: ["Goldens"],
             swiftSettings: strictSwiftSettings
