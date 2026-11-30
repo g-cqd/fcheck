@@ -25,8 +25,8 @@ clauses those conditions make active are modelled (without it, every clause is).
 
 | Rule | Finds |
 | --- | --- |
-| `reentrancy` | In an actor, a member checked, then an `await`, then written with no new check. |
-| `lock-gap` | In a type that takes locks, a member checked in one lock scope and written in another, or outside one. A lock scope is the closure of `withLock` and of helpers named like it (`withLockedValue`, a project's own `withStateLock`). Not reported in a method that asserts it runs on one thread (`assertInEventLoop()`, `dispatchPrecondition(condition: .onQueue(_))`, `assert(Thread.isMainThread)`), in one whose name says its caller holds the lock (`…WithLock`, `…Locked`), or between a write and a check reached only around a loop. |
+| `reentrancy` | In an actor or global-actor type, a write that depends on a check of the same state made before an `await`, with no claim taken before the `await` that another method could not undo without checking first. |
+| `lock-gap` | A write of lock-guarded state that depends on a check made under an earlier acquisition of the lock (`NSLock`, `os_unfair_lock`, `OSAllocatedUnfairLock`, `Mutex`, pthread mutexes, a serial `DispatchQueue`, or a project helper built on one, understood from its body). Not reported in a method confined to one thread by an assertion at its entry, directly or through the functions it calls (including executor tests declared under `executorTests`), or when the write re-checks the state under its own acquisition. |
 | `stale-index` | An index into a member collection that is kept across an `await` and used on it. An **error** by default, since it can trap. |
 
 `stale-index` reports a local bound from `firstIndex`, `lastIndex`, `index`, `indices`, `startIndex` or `endIndex` of a member

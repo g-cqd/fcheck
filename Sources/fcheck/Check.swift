@@ -51,16 +51,20 @@ struct Check: AsyncParsableCommand {
         }
         let started = ContinuousClock.now
         let loaded = try await corpus.load(configuration, verbose: output.verbose, quiet: output.quiet)
-        var causal: [ReentrancyFinding]?
-        if ProcessInfo.processInfo.environment["FCHECK_CAUSAL"] == "1" {
-            let sources = loaded.paths.compactMap { path in
-                (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
-            }
-            let result = CheckThenAct.analyze(Program(sources: sources, conditions: configuration.conditions))
-            causal = result.findings
-            note("\(ToolInfo.name): \(result.inconclusive) function(s) inconclusive")
+        // The check-then-act rules read the modelled files again in full (analyzerkit ADR-0034).
+        let sources = loaded.paths.compactMap { path in
+            (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
         }
-        let checked = CheckResult(loaded.facts, configuration: configuration, causal: causal)
+        let program = Program(
+            sources: sources,
+            conditions: configuration.conditions,
+            executorTests: configuration.executorTests
+        )
+        let causal = CheckThenAct.analyze(program)
+        if causal.inconclusive > 0 {
+            note("\(ToolInfo.name): \(causal.inconclusive) method(s) with a write the analysis could not decide")
+        }
+        let checked = CheckResult(loaded.facts, configuration: configuration, causal: causal.findings)
         var findings = checked.findings
         let root = RepositoryRoot.common(of: findings.map(\.path)) ?? RepositoryRoot.common(of: corpus.input.paths)
         let fingerprint = { (finding: Finding) in finding.fingerprint(root: root) }

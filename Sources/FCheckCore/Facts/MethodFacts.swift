@@ -17,9 +17,6 @@ public struct MethodFacts: Codable, Sendable, Hashable {
     /// The body's control-flow graph as successor lists, node 0 the entry; ``Effect/nodes`` places each effect in it.
     /// Nil for facts made without it, and left out of `fcheck facts`.
     public let flow: [[Int]]?
-    /// The assertion that confines the method to one thread or executor (`assertInEventLoop()`,
-    /// `dispatchPrecondition(condition: .onQueue(q))`), as written; nil when it asserts none.
-    public let confinement: String?
 
     public init(
         signature: String,
@@ -33,8 +30,7 @@ public struct MethodFacts: Codable, Sendable, Hashable {
         isNonisolated: Bool,
         attributes: [String],
         effects: [Effect],
-        flow: [[Int]]? = nil,
-        confinement: String? = nil
+        flow: [[Int]]? = nil
     ) {
         self.signature = signature
         self.name = name
@@ -48,7 +44,6 @@ public struct MethodFacts: Codable, Sendable, Hashable {
         self.attributes = attributes
         self.effects = effects
         self.flow = flow
-        self.confinement = confinement
     }
 
     /// The method without its control-flow graph, as `fcheck facts` prints it.
@@ -64,8 +59,7 @@ public struct MethodFacts: Codable, Sendable, Hashable {
             isMutating: isMutating,
             isNonisolated: isNonisolated,
             attributes: attributes,
-            effects: effects.map(\.withoutFlow),
-            confinement: confinement
+            effects: effects.map(\.withoutFlow)
         )
     }
 }

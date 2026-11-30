@@ -28,7 +28,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/analyzerkit.git",
-            revision: "33e4d57e706c71ad020b3154bca24d3e7ab67f47"
+            revision: "061c6dfb5e9262807ede1ac667d999bad965365d"
         ),
     ],
     targets: [
@@ -73,6 +73,7 @@ let package = Package(
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "CorpusScan", package: "analyzerkit"),
+                .product(name: "Summaries", package: "analyzerkit"),
                 .product(name: "ProjectModel", package: "analyzerkit"),
             ],
             exclude: ["Goldens"],

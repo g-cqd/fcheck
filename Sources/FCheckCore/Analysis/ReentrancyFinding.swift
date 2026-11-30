@@ -81,12 +81,9 @@ public enum ReentrancyAnalysis {
             } else if type.kind == .classType || type.kind == .structType,
                 type.methods.contains(where: { $0.effects.contains { $0.kind == .acquire } })
             {
-                // A method that asserts it runs on one thread is guarded by that, not by the type's locks.
-                // Nor is one whose name says its caller holds the lock (`reportErrorWithLock`, `_locked_update`).
-                for method in type.methods
-                where method.name != "init" && !method.isStatic && method.confinement == nil
-                    && !Self.callerHoldsLock(method.name)
-                {
+                // The facts model's lock gaps, for `fcheck tla` and the model report; `check` reports the causal
+                // check-then-act findings instead (``CheckThenAct``).
+                for method in type.methods where method.name != "init" && !method.isStatic {
                     found += lockGaps(method, in: type, mutable: mutable)
                 }
             }
@@ -248,6 +245,91 @@ public enum ReentrancyAnalysis {
         return found.sorted { ($0.writeLine, $0.property) < ($1.writeLine, $1.property) }
     }
 
+    // MARK: - Lock gaps
+
+    /// A name that says the method runs with its caller's lock held: ending in `WithLock`, `Locked` or `UnderLock`, or
+    /// starting with `locked` or `_locked`.
+    static func callerHoldsLock(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["withlock", "locked", "underlock", "holdinglock"].contains(where: lower.hasSuffix)
+            || lower.hasPrefix("locked") || lower.hasPrefix("_locked")
+    }
+
+    private struct Check: Hashable {
+        let line: Int
+        /// The outermost `withLock` scope of the check (its `acquire`'s index), or the check's own index outside one.
+        let scope: Int
+    }
+
+    /// A check and a later write of one member that no single `withLock` scope covers, with no new check in between,
+    /// in a type that takes locks: another thread can change the member in the gap.
+    private static func lockGaps(_ method: MethodFacts, in type: TypeFacts, mutable: Set<String>)
+        -> [ReentrancyFinding]
+    {
+        // Outside every lock each effect is its own scope; inside, the scope is the outermost `acquire`.
+        var scopes: [Int] = []
+        var current = -1
+        for (index, effect) in method.effects.enumerated() {
+            if effect.kind == .acquire, effect.locks.isEmpty { current = index }
+            scopes.append(effect.locks.isEmpty ? index : current)
+        }
+        var found: [ReentrancyFinding] = []
+        var seen: Set<String> = []
+        let step: (Int, inout [String: Set<Check>], Bool) -> Void = { index, checks, reporting in
+            let effect = method.effects[index]
+            guard mutable.contains(effect.subject) else { return }
+            switch effect.kind {
+            case .read where effect.isCheck:
+                checks[effect.subject] = [Check(line: effect.line, scope: scopes[index])]
+            case .write:
+                guard let pending = checks.removeValue(forKey: effect.subject),
+                    // A check after the write in the source reaches it only around a loop: another iteration's check,
+                    // which the write does not rely on.
+                    let check = pending.filter({ $0.scope != scopes[index] && $0.line <= effect.line })
+                        .min(by: { $0.line < $1.line }),
+                    reporting, seen.insert("\(effect.subject)|\(effect.line)").inserted
+                else { return }
+                found.append(
+                    ReentrancyFinding(
+                        type: type.name,
+                        file: method.file,
+                        method: method.signature,
+                        property: effect.subject,
+                        kind: .lockGap,
+                        checkLine: check.line,
+                        suspendLine: check.line,
+                        writeLine: effect.line,
+                        awaited: "the lock is not held across the check and the write"
+                    )
+                )
+            default:
+                break
+            }
+        }
+        guard let flow = method.flow else {
+            var checks: [String: Set<Check>] = [:]
+            for index in method.effects.indices { step(index, &checks, true) }
+            return found
+        }
+        var byNode = [[Int]](repeating: [], count: flow.count)
+        for (index, effect) in method.effects.enumerated() {
+            for node in effect.nodes ?? [] where node < flow.count { byNode[node].append(index) }
+        }
+        let join: ([String: Set<Check>], [String: Set<Check>]) -> [String: Set<Check>] = {
+            $0.merging($1) { $0.union($1) }
+        }
+        let entries = FlowSolver.solve(flow, initial: [:], join: join) { node, state in
+            var next = state
+            for index in byNode[node] { step(index, &next, false) }
+            return next
+        }
+        for (node, entry) in entries.enumerated() {
+            guard var checks = entry else { continue }
+            for index in byNode[node] { step(index, &checks, true) }
+        }
+        return found.sorted { ($0.writeLine, $0.property) < ($1.writeLine, $1.property) }
+    }
+
     // MARK: - Indices kept across an await (roadmap 0064)
 
     private struct KeptIndex: Equatable {
@@ -346,91 +428,6 @@ public enum ReentrancyAnalysis {
             guard var state = entry else { continue }
             for effect in byNode[node] { step(effect, &state, true) }
         }
-    }
-
-    // MARK: - Lock gaps
-
-    /// A name that says the method runs with its caller's lock held: ending in `WithLock`, `Locked` or `UnderLock`, or
-    /// starting with `locked` or `_locked`.
-    static func callerHoldsLock(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return ["withlock", "locked", "underlock", "holdinglock"].contains(where: lower.hasSuffix)
-            || lower.hasPrefix("locked") || lower.hasPrefix("_locked")
-    }
-
-    private struct Check: Hashable {
-        let line: Int
-        /// The outermost `withLock` scope of the check (its `acquire`'s index), or the check's own index outside one.
-        let scope: Int
-    }
-
-    /// A check and a later write of one member that no single `withLock` scope covers, with no new check in between,
-    /// in a type that takes locks: another thread can change the member in the gap.
-    private static func lockGaps(_ method: MethodFacts, in type: TypeFacts, mutable: Set<String>)
-        -> [ReentrancyFinding]
-    {
-        // Outside every lock each effect is its own scope; inside, the scope is the outermost `acquire`.
-        var scopes: [Int] = []
-        var current = -1
-        for (index, effect) in method.effects.enumerated() {
-            if effect.kind == .acquire, effect.locks.isEmpty { current = index }
-            scopes.append(effect.locks.isEmpty ? index : current)
-        }
-        var found: [ReentrancyFinding] = []
-        var seen: Set<String> = []
-        let step: (Int, inout [String: Set<Check>], Bool) -> Void = { index, checks, reporting in
-            let effect = method.effects[index]
-            guard mutable.contains(effect.subject) else { return }
-            switch effect.kind {
-            case .read where effect.isCheck:
-                checks[effect.subject] = [Check(line: effect.line, scope: scopes[index])]
-            case .write:
-                guard let pending = checks.removeValue(forKey: effect.subject),
-                    // A check after the write in the source reaches it only around a loop: another iteration's check,
-                    // which the write does not rely on.
-                    let check = pending.filter({ $0.scope != scopes[index] && $0.line <= effect.line })
-                        .min(by: { $0.line < $1.line }),
-                    reporting, seen.insert("\(effect.subject)|\(effect.line)").inserted
-                else { return }
-                found.append(
-                    ReentrancyFinding(
-                        type: type.name,
-                        file: method.file,
-                        method: method.signature,
-                        property: effect.subject,
-                        kind: .lockGap,
-                        checkLine: check.line,
-                        suspendLine: check.line,
-                        writeLine: effect.line,
-                        awaited: "the lock is not held across the check and the write"
-                    )
-                )
-            default:
-                break
-            }
-        }
-        guard let flow = method.flow else {
-            var checks: [String: Set<Check>] = [:]
-            for index in method.effects.indices { step(index, &checks, true) }
-            return found
-        }
-        var byNode = [[Int]](repeating: [], count: flow.count)
-        for (index, effect) in method.effects.enumerated() {
-            for node in effect.nodes ?? [] where node < flow.count { byNode[node].append(index) }
-        }
-        let join: ([String: Set<Check>], [String: Set<Check>]) -> [String: Set<Check>] = {
-            $0.merging($1) { $0.union($1) }
-        }
-        let entries = FlowSolver.solve(flow, initial: [:], join: join) { node, state in
-            var next = state
-            for index in byNode[node] { step(index, &next, false) }
-            return next
-        }
-        for (node, entry) in entries.enumerated() {
-            guard var checks = entry else { continue }
-            for index in byNode[node] { step(index, &checks, true) }
-        }
-        return found.sorted { ($0.writeLine, $0.property) < ($1.writeLine, $1.property) }
     }
 
     /// Each node's effects, in source order.

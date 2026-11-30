@@ -5,8 +5,9 @@ import Testing
 /// `check`'s xcode report and every diagram, byte for byte, on `Goldens/Corpus`. Recorded from `38e210e`'s build;
 /// regenerate only for a deliberate change, and say so in the release notes.
 ///
-/// One deliberate change since the recording: the summary on stderr counts 3 files, not 4. A test file is no longer
-/// parsed and then dropped; its region is known before the scan, so it is not read at all.
+/// Deliberate changes since the recording: the summary on stderr counts 3 files, not 4 (a test file's region is known
+/// before the scan, so it is not read at all); and since 0.6, `check` no longer reports `Cache.warm()`: its check
+/// (`lock.withLock { if ready { return } }`) returns from the closure, so the write after it does not depend on it.
 @Suite(.serialized) struct ReportGoldenTests {
     private static let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     private static let goldens = testsDirectory.appending(path: "Goldens")

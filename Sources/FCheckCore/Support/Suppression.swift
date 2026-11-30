@@ -49,11 +49,12 @@ public struct CheckResult: Sendable {
     public let suppressed: [(finding: Finding, reason: String?)]
 
     /// The findings of the rules `configuration` keeps, with its severities, less those a comment suppresses.
-    /// `causal`: the check-then-act findings (``CheckThenAct``), replacing the syntactic `reentrancy` and `lock-gap`;
-    /// `stale-index` stays syntactic.
-    public init(_ facts: ModelFacts, configuration: Configuration, causal: [ReentrancyFinding]? = nil) {
-        var raw = ReentrancyAnalysis.findings(in: facts)
-        if let causal { raw = raw.filter { $0.kind == .staleIndex } + causal }
+    /// `reentrancy` and `lock-gap` come from `causal` (``CheckThenAct``); `stale-index` from the facts. A write that is a
+    /// stale index's use is reported under `stale-index` only.
+    public init(_ facts: ModelFacts, configuration: Configuration, causal: [ReentrancyFinding]) {
+        let indices = ReentrancyAnalysis.findings(in: facts).filter { $0.kind == .staleIndex }
+        let uses = Set(indices.map { "\($0.file)|\($0.property)|\($0.writeLine)" })
+        let raw = indices + causal.filter { !uses.contains("\($0.file)|\($0.property)|\($0.writeLine)") }
         let all = raw.map { finding in
             Finding(finding, severity: configuration.severity(of: finding.kind.rule))
         }

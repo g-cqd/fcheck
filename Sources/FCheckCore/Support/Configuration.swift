@@ -2,6 +2,7 @@ internal import AemiJSON
 public import AnalyzerConfiguration
 public import ProjectModel
 public import SourceCorpus
+public import Summaries
 
 #if canImport(FoundationEssentials)
     internal import FoundationEssentials
@@ -32,6 +33,10 @@ public struct Configuration: Codable, Sendable, Equatable {
     public var platforms: [String]
     /// Where the formal statements are, for `fcheck proofs`; nil when the file sets none up.
     public var proofs: ProofConfiguration?
+    /// Boolean protocol requirements documented as true exactly when the caller runs on the conforming value's own
+    /// executor (swift-nio's `EventLoop.inEventLoop`): an assertion on one confines the method. Declared with the
+    /// documentation that states the contract; never inferred.
+    public var executorTests: [ExecutorTest] = []
 
     /// ``defines`` and ``platforms`` as analyzerkit reads them.
     public var conditions: CompilationConditions {
@@ -56,7 +61,9 @@ public struct Configuration: Codable, Sendable, Equatable {
 
     public static let `default` = Configuration()
 
-    private enum CodingKeys: String, CodingKey { case disable, severity, exclude, defines, platforms, proofs }
+    private enum CodingKeys: String, CodingKey {
+        case disable, severity, exclude, defines, platforms, proofs, executorTests
+    }
     private enum RegionKeys: String, CodingKey { case includeRegions, excludeRegions }
 
     public init(from decoder: any Decoder) throws {
@@ -79,6 +86,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         defines = try values.decodeIfPresent([String].self, forKey: .defines) ?? []
         platforms = try values.decodeIfPresent([String].self, forKey: .platforms) ?? []
         proofs = try values.decodeIfPresent(ProofConfiguration.self, forKey: .proofs)
+        executorTests = try values.decodeIfPresent([ExecutorTest].self, forKey: .executorTests) ?? []
         let regionValues = try decoder.container(keyedBy: RegionKeys.self)
         do {
             regions = try RegionSelection(
@@ -105,6 +113,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         if !defines.isEmpty { try values.encode(defines.sorted(), forKey: .defines) }
         if !platforms.isEmpty { try values.encode(platforms.sorted(), forKey: .platforms) }
         try values.encodeIfPresent(proofs, forKey: .proofs)
+        if !executorTests.isEmpty { try values.encode(executorTests, forKey: .executorTests) }
     }
 
     /// Why a configuration file was not used.
@@ -133,7 +142,7 @@ public struct Configuration: Codable, Sendable, Equatable {
     public static let sharedReading = SharedConfiguration.Tool(
         name: ToolInfo.name,
         fileName: ".fcheck.json",
-        keys: ["disable", "severity", "proofs"]
+        keys: ["disable", "severity", "proofs", "executorTests"]
     )
 
     /// The configuration of a run: `explicit` (`--config`) or the configuration directory's `.swift-analyzers.json` and
