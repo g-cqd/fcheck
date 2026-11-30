@@ -38,6 +38,12 @@
       "title": "Quality · Self Analysis"
     },
     {
+      "id": "determinism",
+      "run": "swift build --product fcheck && Scripts/determinism.sh \"$(swift build --show-bin-path)/fcheck\" Sources",
+      "after": "linux-debug",
+      "title": "Quality · Determinism"
+    },
+    {
       "id": "doc-options",
       "run": "swift build --product fcheck && .ci/swift-ci options \"$(swift build --show-bin-path)/fcheck\" README.md docs",
       "title": "Documentation · Options",

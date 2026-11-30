@@ -54,6 +54,19 @@ RULES:
   --rules <list>          Only these rules, comma-separated (see the `rules`
                           subcommand).
 
+INDEX STORE:
+  --index-store           Use the compiler's index store (macOS), discovered
+                          for the project.
+  --index-store-path <path>
+                          The index store to use; implies --index-store.
+  --index-store-build     Build the project for an index store when none is
+                          found; implies --index-store.
+  --identity <mode>       How calls and type names are resolved: syntactic
+                          (default: only where the source proves it) or index
+                          (from the index store, required; implies
+                          --index-store). (values: syntactic, index; default:
+                          syntactic)
+
 OPTIONS:
   --version               Show the version.
   -h, --help              Show help information.

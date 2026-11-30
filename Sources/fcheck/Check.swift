@@ -23,6 +23,7 @@ struct Check: AsyncParsableCommand {
     @OptionGroup var corpus: CorpusOptions
     @OptionGroup(title: OptionGroupTitle.output) var output: OutputOptions
     @OptionGroup(title: OptionGroupTitle.rules) var rules: RuleOptions
+    @OptionGroup(title: OptionGroupTitle.index) var index: IndexOptions
 
     func validate() throws {
         // Without a scope every finding is already reported, so there is nothing to promote (ADR-0028).
@@ -32,6 +33,13 @@ struct Check: AsyncParsableCommand {
     }
 
     func run() async throws {
+        if index.required {
+            write(
+                IndexOptions.missingIndex(ToolInfo.name, reason: "fcheck does not yet read the index store") + "\n",
+                to: .standardError
+            )
+            throw ExitCode(ExitStatus.badConfiguration.rawValue)
+        }
         // Read before the analysis, so a bad path fails with 78 without the analysis cost.
         let newSince = try output.reportNewSince.map(loadBaseline)
         var configuration = try corpus.configuration(verbose: output.verbose, quiet: output.quiet)

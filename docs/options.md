@@ -41,6 +41,13 @@ all four; the model commands take Input and Cache.
 | `--cache-path <directory>` | `the tool's directory in the user cache directory` | The facts cache's root directory. |
 | `--no-cache` |  | Do not read or write the facts cache. |
 
+| Index Store | Default | What it does |
+| --- | --- | --- |
+| `--index-store` |  | Use the compiler's index store (macOS), discovered for the project. |
+| `--index-store-path <path>` |  | The index store to use; implies --index-store. |
+| `--index-store-build` |  | Build the project for an index store when none is found; implies --index-store. |
+| `--identity <mode>` | `syntactic` | How calls and type names are resolved: `syntactic` (default: only where the source proves it) or `index` (from the index store, required; exits 78 because `fcheck` does not yet open an index store). |
+
 ### Choosing among them
 
 - **Paths.** Pass the source directories (`Sources`), not the package root: tests, fixtures and generated code are then

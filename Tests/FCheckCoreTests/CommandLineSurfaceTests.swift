@@ -246,4 +246,14 @@ import Testing
             }
         }
     }
+
+    @Test func `check --identity index exits 78 with the shared message`() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "fcheck-identity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.reentrant("A").write(to: root.appending(path: "A.swift"), atomically: true, encoding: .utf8)
+        let result = try Self.run(["check", root.path, "--identity", "index", "--no-cache"], in: root)
+        #expect(result.status == 78)
+        #expect(result.errors.contains("--identity index needs the compiler's index store"))
+    }
 }
