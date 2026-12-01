@@ -24,11 +24,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system.git", exact: "1.9.0"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            revision: "9e446f742b2c449e62fe2bb34121c42ab9b008a5"
+            revision: "187719d3903755a410f5894e251851fb2eb52aaf"
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
-            revision: "dd3f3b955bc39db43be030050ca46e9cd77db5f4"
+            revision: "87ebb49b88fbee7bbb253166470028b488af2e56"
         ),
     ],
     targets: [

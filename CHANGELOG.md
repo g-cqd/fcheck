@@ -3,6 +3,7 @@
 Release history for `fcheck`. Each release has a structured note in [`release-notes/`](release-notes/),
 which is also the body of its GitHub release.
 
+- [`v0.7.2`](release-notes/v0.7.2.md) (2026-12-01) — Opt-in Apalache Snowcat `--apalache-types`; `AnalyzerKit` `v0.8.2` (`87ebb49`).
 - [`v0.7.1`](release-notes/v0.7.1.md) (2026-12-01) — Fix nested-`withLock` `lock-gap` false positive on distinct mutexes; repin `AnalyzerKit` v0.8.1 + `AemiJSON` 6a621cb.
 - [`v0.7.0`](release-notes/v0.7.0.md) (2026-12-01) — `CheckThenAct` early-return/sibling-claim/helper-predicate/generation-token fixes, warm `CorpusResultCache` (31.6x faster warm runs), full `AemiJSON`, `AnalyzerKit` v0.8.0.
 - [`v0.6.0`](release-notes/v0.6.0.md) (2026-11-30) — `reentrancy` and `lock-gap` are reported from their cause, reduced to the platform's primitives (analyzerkit ADR-0034), instead of from method and member names.
