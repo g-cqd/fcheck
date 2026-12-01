@@ -18,8 +18,8 @@ fcheck tla Sources --type Session --output Model && tlc -config Model/SessionMod
 `check` takes the options of the other analyzers: `--format xcode|json|sarif`, `--relative-to`, `--strict`, `--baseline`,
 `--write-baseline`, `--report-new-since`, `--only`, `--only-from`, `--rules`, `--verbose`, `--quiet`, `--timings`. Every command
 takes `--config`, `--exclude-path`, `--include-regions`, `--exclude-regions`, `--cache-path` and `--no-cache`; only production code
-is read unless a region is included ([regions](https://github.com/g-cqd/analyzerkit/blob/main/docs/analyzer-contract.md#regions)). With `--define NAME`, only the `#if`
-clauses those conditions make active are modelled (without it, every clause is). Exit codes are [shared](https://github.com/g-cqd/analyzerkit/blob/main/docs/analyzer-contract.md#exit-codes): findings are warnings unless the configuration says otherwise.
+is read unless a region is included ([regions](https://github.com/g-cqd/AnalyzerKit/blob/main/docs/analyzer-contract.md#regions)). With `--define NAME`, only the `#if`
+clauses those conditions make active are modelled (without it, every clause is). Exit codes are [shared](https://github.com/g-cqd/AnalyzerKit/blob/main/docs/analyzer-contract.md#exit-codes): findings are warnings unless the configuration says otherwise.
 
 ## What `check` finds
 

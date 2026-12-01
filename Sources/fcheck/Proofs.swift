@@ -1,3 +1,4 @@
+import AemiJSON
 import AnalyzerCLI
 import ArgumentParser
 import FCheckCore
@@ -91,8 +92,9 @@ struct Proofs: AsyncParsableCommand {
         let lockPath = base + "/" + ProofLock.fileName
         if writeLock {
             let lock = ProofCheck.lock(annotations: annotations, facts: facts)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            var encoder = AemiJSON.JSONEncoder()
+            encoder.prettyPrinted = true
+            encoder.options.keyOrder = .sorted
             do {
                 try encoder.encode(lock).write(to: URL(fileURLWithPath: lockPath), options: .atomic)
             } catch {
@@ -101,7 +103,7 @@ struct Proofs: AsyncParsableCommand {
             note("fcheck: recorded \(lock.statements.count) statement(s) in \(lockPath)")
         }
         let lock = (try? Data(contentsOf: URL(fileURLWithPath: lockPath))).flatMap {
-            try? JSONDecoder().decode(ProofLock.self, from: $0)
+            try? AemiJSON.JSONDecoder().decode(ProofLock.self, from: [UInt8]($0))
         }
         let findings = ProofCheck.findings(
             annotations: annotations,
@@ -205,10 +207,11 @@ struct Proofs: AsyncParsableCommand {
                 let citations: [ProofAnnotation]
                 let findings: [ProofFinding]
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = (try? encoder.encode(Report(citations: annotations, findings: findings))) ?? Data()
-            write(String(decoding: data, as: UTF8.self) + "\n", to: .standardOutput)
+            var encoder = AemiJSON.JSONEncoder()
+            encoder.prettyPrinted = true
+            encoder.options.keyOrder = .sorted
+            let bytes = (try? encoder.encodeToBytes(Report(citations: annotations, findings: findings))) ?? []
+            write(String(decoding: bytes, as: UTF8.self) + "\n", to: .standardOutput)
         } else {
             for finding in findings {
                 let place = finding.path.map { "\($0):\(finding.line ?? 1):\(finding.column ?? 1): " } ?? ""

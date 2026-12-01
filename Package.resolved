@@ -1,5 +1,5 @@
 {
-  "originHash" : "13825c277fd1078b8ab2264462588f0833d1afa7b76800f8fddab465a0c46d0e",
+  "originHash" : "7a900db3fc66a11ffd15ab05ebdf81db093f98ff4dfe0647709c60fd75ce3559",
   "pins" : [
     {
       "identity" : "aemi",
@@ -31,6 +31,14 @@
       "location" : "https://github.com/g-cqd/AemiRegex.git",
       "state" : {
         "revision" : "40377392114d22be1af942a03b4fb8d235026363"
+      }
+    },
+    {
+      "identity" : "analyzerkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/g-cqd/AnalyzerKit.git",
+      "state" : {
+        "revision" : "ee8877c32b6b4d0601f4b033c3f7c133228e179c"
       }
     },
     {
