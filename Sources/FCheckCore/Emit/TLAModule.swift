@@ -185,7 +185,7 @@ public enum TLAModule {
         out.append("")
         out.append("TypeOK ==")
         out.append("    /\\ pc \\in [Procs -> PCs]")
-        for variable in variables { out.append("    /\\ \(variable.name) \\in Dom_\(variable.name)") }
+        out += variables.map { "    /\\ \($0.name) \\in Dom_\($0.name)" }
         for monitor in monitors {
             let domain = byName[monitor.finding.property].map { "Dom_\($0.name)" } ?? "{}"
             out.append("    /\\ chk_\(monitor.index) \\in [Procs -> {<<>>} \\cup {<<v>> : v \\in \(domain)}]")
@@ -194,10 +194,12 @@ public enum TLAModule {
         out.append("")
         out.append("Init ==")
         out.append("    /\\ pc = [p \\in Procs |-> \"idle\"]")
-        for variable in variables { out.append("    /\\ \(variable.name) = \(variable.initial)") }
-        for monitor in monitors {
-            out.append("    /\\ chk_\(monitor.index) = [p \\in Procs |-> <<>>]")
-            out.append("    /\\ stale_\(monitor.index) = FALSE")
+        out += variables.map { "    /\\ \($0.name) = \($0.initial)" }
+        out += monitors.flatMap {
+            [
+                "    /\\ chk_\($0.index) = [p \\in Procs |-> <<>>]",
+                "    /\\ stale_\($0.index) = FALSE",
+            ]
         }
         out.append("")
         var disjuncts: [String] = []
