@@ -25,12 +25,19 @@ struct TLA: AsyncParsableCommand {
     @Option(name: .long, help: "Interchangeable values for members of other types.")
     var opaque = 2
 
+    @Flag(
+        name: .long,
+        help: "Emit Apalache Snowcat @type: annotations for symbolic SMT model checking (valid TLA+ comments)."
+    )
+    var apalacheTypes = false
+
     func run() async throws {
         let facts = try await corpus.load()
         var bounds = TLAModule.Bounds()
         bounds.callers = callers
         bounds.integerMaximum = intMax
         bounds.opaqueValues = opaque
+        bounds.emitApalacheTypes = apalacheTypes
         guard let model = TLAModule.render(type: type, in: facts, bounds: bounds) else {
             throw ValidationError(
                 "'\(type)' is not a type of this corpus, or none of its methods touch a mutable member."

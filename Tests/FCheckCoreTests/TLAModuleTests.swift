@@ -196,4 +196,37 @@ import Testing
         #expect(module.contains("EXCEPT ![p] = <<phase'>>]"), "recorded after the claim, in the claiming step")
         #expect(!module.contains("EXCEPT ![p] = <<phase>>]"), "not at the check, before the claim")
     }
+
+    @Test func `apalacheTypes emits Snowcat @type annotations while default stays unchanged`() throws {
+        let source = """
+            enum Phase { case idle, running }
+            actor Counter {
+                var count: Int = 0
+                var phase: Phase = .idle
+                var active: Bool = false
+                func bump() async {
+                    if phase == .idle {
+                        await step()
+                        phase = .running
+                        count = 1
+                        active = true
+                    }
+                }
+                func step() async {}
+            }
+            """
+        let facts = modelFacts(source)
+        let plain = try #require(TLAModule.render(type: "Counter", in: facts))
+        #expect(!plain.module.contains("@type"))
+
+        var bounds = TLAModule.Bounds()
+        bounds.emitApalacheTypes = true
+        let typed = try #require(TLAModule.render(type: "Counter", in: facts, bounds: bounds))
+        #expect(typed.module.contains("\\* @typeAlias: PROC = Str;"))
+        #expect(typed.module.contains("\\* @type: Set($PROC);"))
+        #expect(typed.module.contains("\\* @type: Int;"))
+        #expect(typed.module.contains("\\* @type: Bool;"))
+        #expect(typed.module.contains("\\* @type: $PROC -> Str;"))
+        #expect(typed.module.contains("\\* @type: $PROC -> Seq(Str);"))
+    }
 }

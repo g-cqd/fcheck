@@ -33,6 +33,20 @@ struct TLADomain: Sendable {
     var usesOpaque: Bool { if case .opaque = shape { true } else { false } }
     var usesIntegerBound: Bool { if case .integer = shape { true } else { false } }
 
+    /// Apalache Snowcat type signature for a variable over this domain.
+    var apalacheType: String {
+        switch shape {
+        case .enumeration:
+            return "Str"
+        case .boolean:
+            return isOptional ? "Str" : "Bool"
+        case .integer:
+            return isOptional ? "Str" : "Int"
+        case .opaque:
+            return "Str"
+        }
+    }
+
     /// The TLA+ expression for the set.
     var expression: String {
         let base: String

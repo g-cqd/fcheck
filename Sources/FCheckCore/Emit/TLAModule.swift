@@ -23,6 +23,10 @@ public enum TLAModule {
         public var callers = 2
         public var integerMaximum = 2
         public var opaqueValues = 2
+        /// When `true`, emit Apalache Snowcat `@type:` / `@typeAlias:` comments for symbolic SMT model checking
+        /// (Konnov, Kukovec, Tran, *TLA+ Model Checking Made Symbolic*, OOPSLA 2019). Valid TLA+ comments, so TLC
+        /// ignores them cleanly when enabled; defaults to `false` to preserve exact existing TLC output.
+        public var emitApalacheTypes = false
 
         public init() {}
     }
@@ -135,9 +139,44 @@ public enum TLAModule {
         var constants = ["Procs"]
         if variables.contains(where: { $0.domain.usesOpaque }) { constants.append("Opaque") }
         if variables.contains(where: { $0.domain.usesIntegerBound }) { constants.append("IntMax") }
-        out.append("CONSTANTS \(constants.joined(separator: ", "))")
+        if bounds.emitApalacheTypes {
+            out.append("\\* @typeAlias: PROC = Str;")
+            out.append("CONSTANTS")
+            out.append("    \\* @type: Set($PROC);")
+            out.append("    Procs\(constants.count > 1 ? "," : "")")
+            if variables.contains(where: { $0.domain.usesOpaque }) {
+                let hasInt = variables.contains(where: { $0.domain.usesIntegerBound })
+                out.append("    \\* @type: Set(Str);")
+                out.append("    Opaque\(hasInt ? "," : "")")
+            }
+            if variables.contains(where: { $0.domain.usesIntegerBound }) {
+                out.append("    \\* @type: Int;")
+                out.append("    IntMax")
+            }
+        } else {
+            out.append("CONSTANTS \(constants.joined(separator: ", "))")
+        }
         let stateVars = variables.map(\.name) + ["pc"] + monitors.flatMap { ["chk_\($0.index)", "stale_\($0.index)"] }
-        out.append("VARIABLES \(stateVars.joined(separator: ", "))")
+        if bounds.emitApalacheTypes {
+            out.append("VARIABLES")
+            var varDecls: [(type: String, name: String)] = []
+            for variable in variables {
+                varDecls.append((variable.domain.apalacheType, variable.name))
+            }
+            varDecls.append(("$PROC -> Str", "pc"))
+            for monitor in monitors {
+                let domType = byName[monitor.finding.property]?.domain.apalacheType ?? "Str"
+                varDecls.append(("$PROC -> Seq(\(domType))", "chk_\(monitor.index)"))
+                varDecls.append(("Bool", "stale_\(monitor.index)"))
+            }
+            for (idx, decl) in varDecls.enumerated() {
+                let comma = idx + 1 < varDecls.count ? "," : ""
+                out.append("    \\* @type: \(decl.type);")
+                out.append("    \(decl.name)\(comma)")
+            }
+        } else {
+            out.append("VARIABLES \(stateVars.joined(separator: ", "))")
+        }
         out.append("vars == <<\(stateVars.joined(separator: ", "))>>")
         out.append("")
         for variable in variables { out.append("Dom_\(variable.name) == \(variable.domain.expression)") }
