@@ -3,6 +3,7 @@
 Release history for `fcheck`. Each release has a structured note in [`release-notes/`](release-notes/),
 which is also the body of its GitHub release.
 
+- [`v0.7.0`](release-notes/v0.7.0.md) (2026-12-01) — `CheckThenAct` early-return/sibling-claim/helper-predicate/generation-token fixes, warm `CorpusResultCache` (31.6x faster warm runs), full `AemiJSON`, `AnalyzerKit` v0.8.0.
 - [`v0.6.0`](release-notes/v0.6.0.md) (2026-11-30) — `reentrancy` and `lock-gap` are reported from their cause, reduced to the platform's primitives (analyzerkit ADR-0034), instead of from method and member names.
 - [`v0.5.1`](release-notes/v0.5.1.md) (2026-11-29) — No more runaway memory on test code, and far fewer `lock-gap` false positives on large projects.
 - [`v0.5.0`](release-notes/v0.5.0.md) (2026-11-29) — fcheck becomes the modeler: class and state diagrams, a TLA+ module for TLC, and checks for the races an `await` or a lock makes possible, from what was the modeler tool (0.4.9). It adds `fcheck proofs`, which checks that Swift code and the Lean or TLA+ statements it relies on cite each other. fcheck's obligation checks moved to arcleak 0.18 as `arcleak obligations`.
