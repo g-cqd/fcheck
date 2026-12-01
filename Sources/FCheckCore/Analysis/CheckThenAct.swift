@@ -103,7 +103,18 @@ public enum CheckThenAct {
                 let crossed = function.boundaries(from: read, to: write), !crossed.isEmpty
             else { continue }
             let suspended = crossed.contains { $0.kind == .suspension }
-            let released = crossed.contains { $0.kind == .release }
+            // Ignore `.release` boundaries of an inner lock (`nextID.withLock`) when an outer lock held at both
+            // `read` and `write` (`state.withLock`) was never released across the path between them.
+            let sharedHeld = read.held.intersection(write.held)
+            let releasedRegions = crossed.reduce(into: Set<Region>()) { acc, b in
+                if b.kind == .release { acc.formUnion(b.releasedRegions) }
+            }
+            let continuouslyProtected =
+                !suspended
+                && !sharedHeld.isEmpty
+                && !crossed.contains { $0.kind == .release && $0.releasedRegions.isEmpty }
+                && !sharedHeld.subtracting(releasedRegions).isEmpty
+            let released = !continuouslyProtected && crossed.contains { $0.kind == .release }
             let shared = (suspended && isolated) || (released && !(guardedBy[write.root] ?? []).isEmpty)
             guard shared else { continue }
             // Generation-token / sequence-number guard (Issue 3):
