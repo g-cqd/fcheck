@@ -1,14 +1,18 @@
-/// Zero-JVM in-process bounded actor interleaving model checker implementing **Dynamic Partial-Order
-/// Reduction (DPOR) with Sleep Sets & Conflict-Driven Backtrack Sets**
-/// (Flanagan & Godefroid, **POPL 2005**; Abdulla, Aronis, Jonsson & Sagonas, **POPL 2014 / JACM 2017**:
-/// *Source Sets: A Foundation for Optimal Dynamic Partial Order Reduction*).
+/// In-process bounded actor interleaving checker: **Source-DPOR with sleep sets** (Abdulla, Aronis, Jonsson & Sagonas,
+/// *Optimal Dynamic Partial Order Reduction*, POPL 2014, Algorithm 1; Flanagan & Godefroid, POPL 2005, for the
+/// dynamic race detection it refines).
 ///
-/// Swift actors execute atomically between `await` suspension points. Modeling each task as a finite
-/// sequence of atomic segments (`ActorSegment`, with explicit `reads` and `writes` property bitmasks)
-/// lets `ActorDPORExplorer` prune redundant reorderings of independent segments — exploring **1 trace
-/// per Mazurkiewicz trace equivalence class** (typically **100×–10,000× fewer schedules** than naive
-/// interleaving enumeration!) while guaranteeing discovery of every reachable check-then-act /
-/// reentrancy invariant violation!
+/// Swift actors run atomically between `await` suspension points. Each task is a sequence of atomic segments
+/// (`Segment`, with the actor properties it reads and writes); two segments of different tasks conflict when one
+/// writes what the other reads or writes. The explorer runs one complete trace per Mazurkiewicz class (orders that
+/// differ only in independent segments are one class) and checks each against the invariant, so a violation reachable
+/// in any interleaving is found.
+///
+/// Every race is handled, not only the latest conflict: a step `e` races with the next one when they conflict and `e`
+/// happens before it directly; `backtrack(pre(e))` then gets an initial of `notdep(e).p` (lines 5-9 of Algorithm 1).
+/// `ActorDPORDifferentialTests` checks this against brute force on random programs: every class reached, each once.
+/// Sleep sets leave some explorations blocked before a complete trace (`ExplorationResult.sleepBlocked`, about 0.2% of
+/// the classes measured); Optimal-DPOR's wakeup trees (Algorithm 2) would remove them, and are not implemented.
 public enum ActorDPORExplorer {
     /// One atomic non-suspending segment of a Swift actor task between two `await` suspension points.
     public struct Segment: Sendable, Equatable {
@@ -53,6 +57,9 @@ public enum ActorDPORExplorer {
         public let stepsExecuted: Int
         /// First counterexample trace violating `invariant`, or `nil` if all equivalence classes hold.
         public let counterexample: [Step]?
+        /// Explorations that stopped short of a complete trace because every enabled task was asleep: the work
+        /// source sets leave and Optimal-DPOR's wakeup trees remove.
+        public var sleepBlocked: Int = 0
     }
 
     /// Explores all Mazurkiewicz trace equivalence classes of `tasks` (each a sequence of atomic
@@ -64,6 +71,7 @@ public enum ActorDPORExplorer {
         checkTrace: ([Step]) -> Bool
     ) -> ExplorationResult {
         let taskCount = tasks.count
+        precondition(taskCount <= 64, "ActorDPORExplorer models at most 64 tasks (one bit each)")
         guard taskCount > 0 else {
             return ExplorationResult(tracesExplored: 1, stepsExecuted: 0, counterexample: nil)
         }
@@ -78,31 +86,56 @@ public enum ActorDPORExplorer {
         var tracesExplored = 0
         var stepsExecuted = 0
         var counterexample: [Step]?
+        var sleepBlocked = 0
 
-        // Per-depth DPOR state: backtrack set (`UInt64` task bitmask) and done set.
+        // Per-depth DPOR state: backtrack set (`UInt64` task bitmask) and the tasks already explored there.
         var backtrack = [UInt64](repeating: 0, count: totalSteps + 1)
         var done = [UInt64](repeating: 0, count: totalSteps + 1)
+        // Happens-before over the current trace: bit `j` of `before[k]` is set when step `j` happens before step `k`
+        // (same task, or a conflict, closed transitively).
+        let words = (totalSteps + 63) / 64
+        var before = [[UInt64]](repeating: [UInt64](repeating: 0, count: words), count: totalSteps)
 
-        /// Computes vector-clock happens-before and adds conflicting reversible races to `backtrack`.
-        func updateBacktrackSets(depth: Int, task: Int, seg: Segment) {
-            // Find the latest prior step `i` from a DIFFERENT task that conflicts with `(task, seg)`
-            // and is not already separated by an intermediate causal edge from `task`.
-            var seenSameTask = false
-            for i in stride(from: depth - 1, through: 0, by: -1) {
-                let prev = trace[i]
-                if prev.task == task {
-                    seenSameTask = true
-                    continue
+        func segment(_ step: Step) -> Segment { tasks[step.task][step.segmentIndex] }
+        func has(_ set: [UInt64], _ bit: Int) -> Bool { set[bit >> 6] & (1 &<< UInt64(bit & 63)) != 0 }
+
+        /// The steps of the trace that happen before task `task` running `seg` next.
+        func predecessors(task: Int, seg: Segment) -> [UInt64] {
+            var set = [UInt64](repeating: 0, count: words)
+            for j in stride(from: trace.count - 1, through: 0, by: -1) where !has(set, j) {
+                guard trace[j].task == task || seg.conflicts(with: segment(trace[j])) else { continue }
+                set[j >> 6] |= 1 &<< UInt64(j & 63)
+                for w in 0..<words { set[w] |= before[j][w] }
+            }
+            return set
+        }
+
+        /// Source-DPOR's race step (Abdulla et al. 2014, Algorithm 1, lines 5-9): for every step `e` in a race with
+        /// `task`'s next segment (they conflict and `e` happens before it directly, through no step in between),
+        /// makes sure `backtrack(pre(e))` holds an initial of `notdep(e).task`: a task that can run first among the
+        /// steps that do not depend on `e`, so the race's other order is explored.
+        func addRaces(task: Int, seg: Segment) {
+            let predecessorSet = predecessors(task: task, seg: seg)
+            var indirect = [UInt64](repeating: 0, count: words)
+            for k in trace.indices where has(predecessorSet, k) {
+                for w in 0..<words { indirect[w] |= before[k][w] }
+            }
+            for i in trace.indices where has(predecessorSet, i) && !has(indirect, i) {
+                guard trace[i].task != task, seg.conflicts(with: segment(trace[i])) else { continue }
+                // v = notdep(e, E).p: the later steps that do not happen after `e`, then the new step.
+                var initials: UInt64 = 0
+                var seen: UInt64 = 0
+                var inV: [Int] = []
+                for k in (i + 1)..<trace.count where !has(before[k], i) {
+                    let bit: UInt64 = 1 &<< UInt64(trace[k].task)
+                    if seen & bit == 0, !inV.contains(where: { has(before[k], $0) }) { initials |= bit }
+                    seen |= bit
+                    inV.append(k)
                 }
-                let prevSeg = tasks[prev.task][prev.segmentIndex]
-                if seg.conflicts(with: prevSeg) {
-                    // Add `task` (if enabled at depth `i`) to `backtrack[i]` so we explore executing
-                    // `task` BEFORE `prev.task`!
-                    let bit: UInt64 = 1 &<< UInt64(task)
-                    if (done[i] & bit) == 0 {
-                        backtrack[i] |= bit
-                    }
-                    if !seenSameTask { break }
+                let bit: UInt64 = 1 &<< UInt64(task)
+                if seen & bit == 0, !inV.contains(where: { has(predecessorSet, $0) }) { initials |= bit }
+                if initials & backtrack[i] == 0 {
+                    backtrack[i] |= 1 &<< UInt64(initials.trailingZeroBitCount)
                 }
             }
         }
@@ -127,7 +160,10 @@ public enum ActorDPORExplorer {
                     initialTask = t
                 }
             }
-            guard initialTask >= 0 else { return }
+            guard initialTask >= 0 else {
+                sleepBlocked += 1
+                return
+            }
 
             backtrack[depth] = 1 &<< UInt64(initialTask)
             done[depth] = 0
@@ -142,7 +178,7 @@ public enum ActorDPORExplorer {
 
                 let segIdx = pc[t]
                 let seg = tasks[t][segIdx]
-                updateBacktrackSets(depth: depth, task: t, seg: seg)
+                addRaces(task: t, seg: seg)
 
                 // Compute child sleep set: keep sleeping tasks whose next segment is independent of `seg`.
                 var childSleep: UInt64 = 0
@@ -155,6 +191,7 @@ public enum ActorDPORExplorer {
                     }
                 }
 
+                before[depth] = predecessors(task: t, seg: seg)
                 pc[t] += 1
                 trace.append(Step(task: t, segmentIndex: segIdx))
                 stepsExecuted += 1
@@ -168,10 +205,12 @@ public enum ActorDPORExplorer {
         }
 
         dfs(depth: 0, sleep: 0)
-        return ExplorationResult(
+        var result = ExplorationResult(
             tracesExplored: tracesExplored,
             stepsExecuted: stepsExecuted,
             counterexample: counterexample
         )
+        result.sleepBlocked = sleepBlocked
+        return result
     }
 }
