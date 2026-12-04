@@ -1,3 +1,4 @@
+internal import AemiText
 public import SwiftSyntax
 
 /// A citation of a formal statement in Swift source: `// @fc:proof <role> <prover>:<name> [-- note]`, in the comments
@@ -71,12 +72,14 @@ public struct ProofAnnotation: Sendable, Equatable, Codable {
         guard text.isEmpty || text.first == " " || text.first == "\t" else { return nil }
         var note: String?
         if let range = text.firstRange(of: " -- ") {
-            note = String(text[range.upperBound...]).trimmingSpaces()
+            note = String(text[range.upperBound...]).trimmedHorizontalWhitespace
             text = text[..<range.lowerBound]
         }
         let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         guard words.count == 2 else {
-            return .malformed("expected `@fc:proof <role> <prover>:<name>`, found `\(comment.trimmingSpaces())`")
+            return .malformed(
+                "expected `@fc:proof <role> <prover>:<name>`, found `\(comment.trimmedHorizontalWhitespace)`"
+            )
         }
         guard let role = Role(rawValue: words[0]) else {
             let roles = Role.allCases.map(\.rawValue).joined(separator: ", ")
@@ -94,12 +97,6 @@ public struct ProofAnnotation: Sendable, Equatable, Codable {
             name: String(reference[reference.index(after: colon)...]),
             note: note
         )
-    }
-}
-
-extension StringProtocol {
-    func trimmingSpaces() -> String {
-        String(self.drop { $0 == " " || $0 == "\t" }.reversed().drop { $0 == " " || $0 == "\t" }.reversed())
     }
 }
 

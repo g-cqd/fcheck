@@ -1,6 +1,6 @@
+import AemiIO
 import ArgumentParser
 import FCheckCore
-import SystemPackage
 
 struct Classes: AsyncParsableCommand {
     static let configuration = CommandConfiguration(

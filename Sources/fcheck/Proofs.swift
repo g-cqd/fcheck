@@ -1,3 +1,4 @@
+import AemiIO
 import AemiJSON
 import AnalyzerCLI
 import ArgumentParser
@@ -6,7 +7,6 @@ import ProcessSupport
 import ProjectModel
 import SourceCorpus
 import SwiftParser
-import SystemPackage
 
 #if canImport(FoundationEssentials)
     import FoundationEssentials

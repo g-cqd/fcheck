@@ -21,7 +21,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax.git", exact: "604.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
-        .package(url: "https://github.com/apple/swift-system.git", exact: "1.9.0"),
+        .package(url: "https://github.com/g-cqd/Aemi.git", revision: "6fedd6afa051a1f3fc4d0f1a5ec95e7ea543fd14"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
             revision: "c8d5988a5964b046c94bb13260d3bfd5402ba334"
@@ -47,6 +47,7 @@ let package = Package(
                 .product(name: "ReportSupport", package: "AnalyzerKit"),
                 .product(name: "Suppression", package: "AnalyzerKit"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
+                .product(name: "AemiText", package: "Aemi"),
             ],
             swiftSettings: strictSwiftSettings
         ),
@@ -64,8 +65,7 @@ let package = Package(
                 .product(name: "ReportSupport", package: "AnalyzerKit"),
                 .product(name: "SourceCorpus", package: "AnalyzerKit"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "SystemPackage", package: "swift-system"),
-
+                .product(name: "AemiIO", package: "Aemi"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
             ],
             swiftSettings: strictSwiftSettings

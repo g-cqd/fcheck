@@ -1,3 +1,4 @@
+import AemiIO
 import AnalyzerCLI
 import AnalyzerConfiguration
 public import ArgumentParser
@@ -5,7 +6,6 @@ import CorpusScan
 import FCheckCore
 import ProjectModel
 import SourceCorpus
-import SystemPackage
 
 #if canImport(FoundationEssentials)
     import FoundationEssentials
@@ -14,8 +14,8 @@ import SystemPackage
 #endif
 
 /// Writes `text` to a descriptor, so stdout carries only the result.
-func write(_ text: String, to descriptor: FileDescriptor) {
-    _ = try? descriptor.writeAll(text.utf8)
+func write(_ text: String, to stream: DescriptorWriter) {
+    try? stream.write(text)
 }
 
 @main

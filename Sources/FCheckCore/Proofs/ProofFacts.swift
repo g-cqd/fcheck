@@ -1,3 +1,5 @@
+internal import AemiText
+
 /// What a prover says about one declaration.
 public struct ProofDeclaration: Sendable, Equatable, Codable {
     /// `theorem`, `def`, `axiom`, `inductive`, `constructor`, `opaque`, `other` (Lean); `definition`, `theorem`,
@@ -110,7 +112,7 @@ public enum TLANames {
                     if let rest, line.contains("==") { name = rest }
                     kind = "theorem"
                 } else if let range = line.firstRange(of: "==") {
-                    let head = line[..<range.lowerBound].trimmingSpaces()
+                    let head = line[..<range.lowerBound].trimmedHorizontalWhitespace
                     let identifier = head.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
                     let rest = head.dropFirst(identifier.count)
                     if !identifier.isEmpty, rest.isEmpty || rest.hasPrefix("(") || rest.hasPrefix("[") {

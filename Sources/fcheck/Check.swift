@@ -1,3 +1,4 @@
+import AemiIO
 import AnalyzerCLI
 import ArgumentParser
 import CorpusScan
@@ -6,7 +7,6 @@ import ProjectModel
 import ReportSupport
 import SourceCorpus
 import Summaries
-import SystemPackage
 
 #if canImport(FoundationEssentials)
     import FoundationEssentials

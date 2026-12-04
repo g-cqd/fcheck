@@ -1,7 +1,7 @@
+import AemiIO
 import ArgumentParser
 import FCheckCore
 import ProjectModel
-import SystemPackage
 
 /// `fcheck rules`: the catalogue; with an id, that rule explained (ADR-0019).
 struct Rules: ParsableCommand {
