@@ -109,7 +109,7 @@ Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--excl
 | `--callers <callers>` | `2` | Concurrent callers in the model. |
 | `--int-max <int-max>` | `2` | The largest integer an integer member takes. |
 | `--opaque <opaque>` | `2` | Interchangeable values for members of other types. |
-| `--apalache-types` |  | Emit Apalache Snowcat `@type:` annotations on `VARIABLES` declarations for symbolic model checking. |
+| `--apalache-types` |  | Emit Apalache Snowcat `@type:` annotations on `VARIABLES` declarations for symbolic model checking: a `$proc` alias declared on a `<Model>_typedefs` operator, as Snowcat requires. An optional `Bool` or integer member has no Snowcat type (its set mixes values with `"nil"`): the command names it and exits 64. |
 
 
 ## `fcheck check`

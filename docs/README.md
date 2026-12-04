@@ -24,3 +24,11 @@ fcheck 0.5 is modeler under fcheck's name; fcheck's earlier checks moved to arcl
 
 Baselines written by modeler keep working: the fingerprints are the same. An old fcheck configuration (`resources`,
 `flush`, an obligation rule) fails with exit 78 and a note saying where those keys went.
+
+## Limits and what narrows a run
+
+Every scan is bounded by the environment (never by `.fcheck.json`): `ANALYZER_MAX_FILES` (250 000 files),
+`ANALYZER_MAX_BYTES` (4 GiB of source) and `ANALYZER_TIME_LIMIT` (3600 seconds from the first scan); reaching one exits
+75, since what was analyzed is not the whole. An explicit path spelled inside the current directory that a link leads
+out of is not read. The summary line ends with `coverage: N rule(s) off, M exclusion(s)` whenever the configuration or
+the command line narrowed the run, so an exit 0 is read with what it did not look at.

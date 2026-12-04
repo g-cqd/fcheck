@@ -125,7 +125,9 @@ struct Proofs: AsyncParsableCommand {
     /// (``ProofConfiguration/Lean/timeoutSeconds``, ``ProofConfiguration/Lean/environment``).
     private func leanFacts(_ lean: ProofConfiguration.Lean, names: [String], base: String) async throws -> ProofFacts {
         guard !names.isEmpty else { return ProofFacts() }
-        let project = lean.project.hasPrefix("/") ? lean.project : base + "/" + lean.project
+        // `.fcheck.json` is the project's, so a pull request's: what it names stays inside the project, and `lake` is
+        // a command looked up on the scrubbed PATH, never a file the checkout provides.
+        let project = Self.confined(lean.project, base: base, key: "proofs.lean.project")
         let toolchainPath = project + "/lean-toolchain"
         let toolchain = (try? BoundedFileReader.read(path: toolchainPath, cap: 4096))
             .map { String(decoding: $0, as: UTF8.self) }
@@ -140,6 +142,12 @@ struct Proofs: AsyncParsableCommand {
             )
         }
         let lake = lean.lake ?? "lake"
+        guard !lake.contains("/"), !lake.isEmpty else {
+            fail(
+                "proofs.lean.lake is a command name (looked up on PATH), not a path: \(lake)",
+                status: .badConfiguration
+            )
+        }
         if !noBuild {
             let build = try await execute(lake, ["build"], in: project, lean: lean)
             if build.status != 0 {
@@ -164,11 +172,23 @@ struct Proofs: AsyncParsableCommand {
         return facts
     }
 
+    /// `path` from the configuration, absolute, provided it stays inside `base` once links are resolved; the run
+    /// exits 78 otherwise.
+    private static func confined(_ path: String, base: String, key: String) -> String {
+        let full = SourcePath.absolute(path, in: base)
+        let root = SourcePath.canonical(base)
+        guard full == root || full.hasPrefix(root.hasSuffix("/") ? root : root + "/") else {
+            write("\(ToolInfo.name): \(key) leads out of the project (\(path) is \(full))\n", to: .standardError)
+            Foundation.exit(ExitStatus.badConfiguration.rawValue)
+        }
+        return full
+    }
+
     private static func tlaFacts(_ tla: ProofConfiguration.TLA, base: String) -> ProofFacts {
         var modules: [(name: String, text: String)] = []
         var configurations: [String] = []
         for path in tla.paths {
-            let full = path.hasPrefix("/") ? path : base + "/" + path
+            let full = confined(path, base: base, key: "proofs.tla.paths")
             let files =
                 full.hasSuffix(".tla")
                 ? [full] : SourceDiscovery.files(under: full) { $0.hasSuffix(".tla") || $0.hasSuffix(".cfg") }

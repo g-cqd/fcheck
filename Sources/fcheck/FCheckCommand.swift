@@ -92,13 +92,26 @@ struct CorpusOptions: ParsableArguments {
             write("\(ToolInfo.name): no such file or directory: \(missing)\n", to: .standardError)
             throw ExitCode(ExitStatus.usage.rawValue)
         }
-        let commandLine = PathFilter(input.excludePaths, root: FileManager.default.currentDirectoryPath)
-        let report = try await Corpus.load(
-            paths: input.paths,
-            cache: cache.noCache ? nil : cacheLocation(),
-            configuration: configuration,
-            isExcluded: { commandLine.excludes($0) }
-        )
+        let current = FileManager.default.currentDirectoryPath
+        let commandLine = PathFilter(input.excludePaths, root: current)
+        // A path spelled inside the checkout that a link leads out of is not read (a committed link to /etc/passwd
+        // handed over in a list of changed files).
+        let escaping = Set(input.paths.filter { SourcePath.escapes($0, root: current) })
+        for path in input.paths where escaping.contains(path) {
+            write("\(ToolInfo.name): \(path) leads out of \(current) through a link; not read\n", to: .standardError)
+        }
+        let report: Corpus.Report
+        do {
+            report = try await Corpus.load(
+                paths: input.paths.filter { !escaping.contains($0) },
+                cache: cache.noCache ? nil : cacheLocation(),
+                configuration: configuration,
+                isExcluded: { commandLine.excludes($0) }
+            )
+        } catch let limit as JobLimits.Exceeded {
+            write("\(ToolInfo.name): \(limit)\n", to: .standardError)
+            throw ExitCode(ExitStatus.limitReached.rawValue)
+        }
         for (path, reason) in report.unreadable.sorted(by: { $0.key < $1.key }) {
             write("\(ToolInfo.name): could not read \(path): \(reason)\n", to: .standardError)
         }

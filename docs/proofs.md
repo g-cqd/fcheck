@@ -58,6 +58,11 @@ Under `proofs` in `.fcheck.json`:
 | `require` | Statements some code must cite: the headline theorems. |
 | `axioms` | The axioms a cited Lean statement may rest on. Lean's standard three by default; `sorryAx` is never allowed. |
 
+`.fcheck.json` belongs to the project, so to whoever edits it: `lean.project` and `tla.paths` must stay inside the
+project once links are resolved, and `lean.lake` is a command name looked up on the scrubbed `PATH`, never a path; either
+violation exits 78. Checking proofs still builds the Lean project, whose `lakefile` is code: run it only on trusted
+changes.
+
 An unknown key fails the run with exit 78. So does a Lean project whose `lean-toolchain` names no exact release
 (`leanprover/lean4:v4.21.0`, or a release candidate): a channel such as `stable` checks the proofs with whichever Lean
 it resolves to that day. Each `lake` run keeps at most 64 MiB of each output stream; more fails the run.

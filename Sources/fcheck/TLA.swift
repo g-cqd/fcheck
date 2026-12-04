@@ -1,3 +1,4 @@
+import AnalyzerCLI
 import ArgumentParser
 import FCheckCore
 import SystemPackage
@@ -42,6 +43,15 @@ struct TLA: AsyncParsableCommand {
             throw ValidationError(
                 "'\(type)' is not a type of this corpus, or none of its methods touch a mutable member."
             )
+        }
+        if !model.untypedForApalache.isEmpty {
+            write(
+                "\(ToolInfo.name): --apalache-types: Snowcat cannot type "
+                    + model.untypedForApalache.joined(separator: ", ")
+                    + " (an optional Bool or integer: its set mixes values with \"nil\"); emit without the flag for TLC\n",
+                to: .standardError
+            )
+            throw ExitCode(ExitStatus.usage.rawValue)
         }
         if let output {
             try writeFiles(["\(model.name).tla": model.module, "\(model.name).cfg": model.config], to: output)

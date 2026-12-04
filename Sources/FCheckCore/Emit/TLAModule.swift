@@ -4,6 +4,9 @@ public struct TLAModel: Sendable {
     public let name: String
     public let module: String
     public let config: String
+    /// With ``TLAModule/Bounds/emitApalacheTypes``: the variables Snowcat cannot type, an optional Boolean or integer
+    /// whose set mixes `TRUE` or numbers with `"nil"` (Snowcat has no such union). Empty when every variable is typed.
+    public var untypedForApalache: [String] = []
 }
 
 /// Builds a TLA+ model of a type's state and methods.
@@ -99,7 +102,7 @@ public enum TLAModule {
             methodIDs[base] = built
             actions += built
         }
-        return TLAModel(
+        var model = TLAModel(
             name: identifier(type.name, taken: []) + "Model",
             module: moduleText(
                 type: type,
@@ -112,6 +115,10 @@ public enum TLAModule {
             ),
             config: configText(variables: variables, findings: findings, bounds: bounds)
         )
+        if bounds.emitApalacheTypes {
+            model.untypedForApalache = variables.filter { $0.domain.apalacheType == nil }.map(\.name)
+        }
+        return model
     }
 
     // MARK: - Text
@@ -140,9 +147,12 @@ public enum TLAModule {
         if variables.contains(where: { $0.domain.usesOpaque }) { constants.append("Opaque") }
         if variables.contains(where: { $0.domain.usesIntegerBound }) { constants.append("IntMax") }
         if bounds.emitApalacheTypes {
-            out.append("\\* @typeAlias: PROC = Str;")
+            // Snowcat: an alias is named in lower camel case, used as `$proc`, and declared in the comment of an
+            // operator definition.
+            out.append("\\* @typeAlias: proc = Str;")
+            out.append("\(name)_typedefs == TRUE")
             out.append("CONSTANTS")
-            out.append("    \\* @type: Set($PROC);")
+            out.append("    \\* @type: Set($proc);")
             out.append("    Procs\(constants.count > 1 ? "," : "")")
             if variables.contains(where: { $0.domain.usesOpaque }) {
                 let hasInt = variables.contains(where: { $0.domain.usesIntegerBound })
@@ -161,12 +171,12 @@ public enum TLAModule {
             out.append("VARIABLES")
             var varDecls: [(type: String, name: String)] = []
             for variable in variables {
-                varDecls.append((variable.domain.apalacheType, variable.name))
+                varDecls.append((variable.domain.apalacheType ?? "Str", variable.name))
             }
-            varDecls.append(("$PROC -> Str", "pc"))
+            varDecls.append(("$proc -> Str", "pc"))
             for monitor in monitors {
                 let domType = byName[monitor.finding.property]?.domain.apalacheType ?? "Str"
-                varDecls.append(("$PROC -> Seq(\(domType))", "chk_\(monitor.index)"))
+                varDecls.append(("$proc -> Seq(\(domType))", "chk_\(monitor.index)"))
                 varDecls.append(("Bool", "stale_\(monitor.index)"))
             }
             for (idx, decl) in varDecls.enumerated() {

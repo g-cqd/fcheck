@@ -222,11 +222,34 @@ import Testing
         var bounds = TLAModule.Bounds()
         bounds.emitApalacheTypes = true
         let typed = try #require(TLAModule.render(type: "Counter", in: facts, bounds: bounds))
-        #expect(typed.module.contains("\\* @typeAlias: PROC = Str;"))
-        #expect(typed.module.contains("\\* @type: Set($PROC);"))
+        #expect(typed.module.contains("\\* @typeAlias: proc = Str;\nCounterModel_typedefs == TRUE\n"))
+        #expect(typed.module.contains("\\* @type: Set($proc);"))
+        #expect(!typed.module.contains("PROC") && typed.untypedForApalache.isEmpty)
         #expect(typed.module.contains("\\* @type: Int;"))
         #expect(typed.module.contains("\\* @type: Bool;"))
-        #expect(typed.module.contains("\\* @type: $PROC -> Str;"))
-        #expect(typed.module.contains("\\* @type: $PROC -> Seq(Str);"))
+        #expect(typed.module.contains("\\* @type: $proc -> Str;"))
+        #expect(typed.module.contains("\\* @type: $proc -> Seq(Str);"))
+    }
+
+    @Test func `an optional Bool or integer has no Snowcat type and is named, not typed as Str`() throws {
+        let source = """
+            actor Flags {
+                var ready: Bool? = nil
+                var count: Int? = nil
+                var name: String = ""
+                func go() async {
+                    ready = true
+                    await step()
+                    count = 1
+                    name = "x"
+                }
+                func step() async {}
+            }
+            """
+        var bounds = TLAModule.Bounds()
+        bounds.emitApalacheTypes = true
+        let typed = try #require(TLAModule.render(type: "Flags", in: modelFacts(source), bounds: bounds))
+        #expect(typed.untypedForApalache.sorted() == ["count", "ready"])
+        #expect(try #require(TLAModule.render(type: "Flags", in: modelFacts(source))).untypedForApalache.isEmpty)
     }
 }

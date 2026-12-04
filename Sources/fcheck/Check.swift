@@ -193,9 +193,14 @@ struct Check: AsyncParsableCommand {
         }
         let errors = findings.count { $0.severity == .error }
         let warnings = findings.count { $0.severity == .warning }
+        // What narrowed the analysis, so exit 0 is read with it: a pull request controls the configuration and the
+        // suppressions, and can turn rules off or exclude paths as well as fix code.
+        let disabled = configuration.disable.count
+        let excluded = configuration.exclude.count + corpus.input.excludePaths.count
         note(
             "\(ToolInfo.name): \(findings.count) finding(s) (\(errors) error(s), \(warnings) warning(s)); "
                 + "\(checked.suppressed.count) suppressed, \(context.baselined) baselined"
+                + (disabled + excluded > 0 ? "; coverage: \(disabled) rule(s) off, \(excluded) exclusion(s)" : "")
         )
         // ADR-0018: an error fails the run, a warning only under --strict, a note never.
         if RunOutcome.fails(findings.map(\.severity), strict: output.strict) {
