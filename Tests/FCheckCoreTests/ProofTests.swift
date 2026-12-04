@@ -183,4 +183,36 @@ import Testing
         )
         #expect(read.axioms == ProofConfiguration.standardAxioms && read.provers == ["lean"])
     }
+
+    @Test func `a lean-toolchain pins an exact release; a channel or anything else does not`() {
+        let pinned = ProofConfiguration.Lean.pinnedRelease
+        #expect(pinned("leanprover/lean4:v4.21.0\n") == "leanprover/lean4:v4.21.0")
+        #expect(pinned("leanprover/lean4:v4.22.0-rc3") == "leanprover/lean4:v4.22.0-rc3")
+        #expect(pinned("v4.21.0") == "v4.21.0")
+        for unpinned in [
+            "stable", "nightly", "leanprover/lean4:stable", "leanprover/lean4:nightly-2026-11-01", "v4.21",
+            "leanprover/lean4:v4.21.0 extra", "v4.21.0-beta", "", "leanprover/lean4:v4.x.0",
+        ] {
+            #expect(pinned(unpinned) == nil, "\(unpinned)")
+        }
+    }
+
+    @Test func `lake runs get a deadline and only the variables the configuration names`() throws {
+        let decoder = JSONDecoder()
+        let plain = try decoder.decode(
+            ProofConfiguration.Lean.self,
+            from: Data(#"{"project": "p", "imports": []}"#.utf8)
+        )
+        #expect(plain.timeout == .seconds(1800) && plain.environment == nil)
+        let set = try decoder.decode(
+            ProofConfiguration.Lean.self,
+            from: Data(#"{"project": "p", "imports": [], "timeoutSeconds": 60, "environment": ["LEAN_CC"]}"#.utf8)
+        )
+        #expect(set.timeout == .seconds(60) && set.environment == ["LEAN_CC"])
+        let zero = try decoder.decode(
+            ProofConfiguration.Lean.self,
+            from: Data(#"{"project": "p", "imports": [], "timeoutSeconds": 0}"#.utf8)
+        )
+        #expect(zero.timeout == .seconds(1))
+    }
 }

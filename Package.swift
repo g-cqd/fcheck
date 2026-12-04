@@ -28,7 +28,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
-            revision: "af9d691eee68054ca4cde8b0e9da99a9e8ca3606"
+            revision: "dc27a443ca6f175a2b55f49cc878715a80c23a4e"
         ),
     ],
     targets: [
@@ -57,6 +57,7 @@ let package = Package(
                 "FCheckCore",
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "AnalyzerCLI", package: "AnalyzerKit"),
+                .product(name: "ProcessSupport", package: "AnalyzerKit"),
                 .product(name: "AnalyzerConfiguration", package: "AnalyzerKit"),
                 .product(name: "CorpusScan", package: "AnalyzerKit"),
                 .product(name: "ProjectModel", package: "AnalyzerKit"),

@@ -52,11 +52,15 @@ Under `proofs` in `.fcheck.json`:
 | `lean.project` | The Lake project's directory, relative to the configuration file. |
 | `lean.imports` | The modules to import; every cited name must be reachable from them. |
 | `lean.lake` | The `lake` executable, if not the one on the `PATH`. |
+| `lean.timeoutSeconds` | How long each `lake` run may take before its process group is stopped (exit 70). 1800 by default. |
+| `lean.environment` | Variables passed to `lake` beyond `PATH`, `HOME`, the locale, `TMPDIR`, `TERM` and `ELAN_HOME`. Nothing else of the environment (tokens, credentials, loader variables) reaches the prover. |
 | `tla.paths` | Directories (their `.tla` and `.cfg` files) or `.tla` files. |
 | `require` | Statements some code must cite: the headline theorems. |
 | `axioms` | The axioms a cited Lean statement may rest on. Lean's standard three by default; `sorryAx` is never allowed. |
 
-An unknown key fails the run with exit 78.
+An unknown key fails the run with exit 78. So does a Lean project whose `lean-toolchain` names no exact release
+(`leanprover/lean4:v4.21.0`, or a release candidate): a channel such as `stable` checks the proofs with whichever Lean
+it resolves to that day. Each `lake` run keeps at most 64 MiB of each output stream; more fails the run.
 
 ## What is checked
 

@@ -20,21 +20,75 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
         public var imports: [String]
         /// The `lake` executable; `lake` on the `PATH` by default.
         public var lake: String?
+        /// How long each `lake` run may take, in seconds, before its process group is stopped (default 1800).
+        public var timeoutSeconds: Int?
+        /// Environment variables passed to `lake` beyond the scrubbed set (`PATH`, `HOME`, the locale, `TMPDIR`,
+        /// `TERM`, and `ELAN_HOME`): nothing else of the runner's environment reaches the prover.
+        public var environment: [String]?
 
-        public init(project: String, imports: [String], lake: String? = nil) {
+        /// Each `lake` run's deadline.
+        public var timeout: Duration { .seconds(max(1, timeoutSeconds ?? 1800)) }
+
+        public init(
+            project: String,
+            imports: [String],
+            lake: String? = nil,
+            timeoutSeconds: Int? = nil,
+            environment: [String]? = nil
+        ) {
             self.project = project
             self.imports = imports
             self.lake = lake
+            self.timeoutSeconds = timeoutSeconds
+            self.environment = environment
         }
 
-        private enum CodingKeys: String, CodingKey, CaseIterable { case project, imports, lake }
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case project, imports, lake, timeoutSeconds, environment
+        }
+
+        /// The keys as written, decoded by the compiler once the unknown ones are refused.
+        private struct Fields: Decodable {
+            var project: String
+            var imports: [String]
+            var lake: String?
+            var timeoutSeconds: Int?
+            var environment: [String]?
+        }
 
         public init(from decoder: any Decoder) throws {
             try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.lean")
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            project = try values.decode(String.self, forKey: .project)
-            imports = try values.decode([String].self, forKey: .imports)
-            lake = try values.decodeIfPresent(String.self, forKey: .lake)
+            let fields = try Fields(from: decoder)
+            self.init(
+                project: fields.project,
+                imports: fields.imports,
+                lake: fields.lake,
+                timeoutSeconds: fields.timeoutSeconds,
+                environment: fields.environment
+            )
+        }
+
+        /// The exact Lean release a `lean-toolchain` file names (`leanprover/lean4:v4.21.0`, `v4.22.0-rc3`), or nil
+        /// for a channel (`stable`, `nightly`, `leanprover/lean4:stable`) or anything else: a proof checked by
+        /// whichever Lean is current is not reproducible.
+        public static func pinnedRelease(toolchain text: String) -> String? {
+            let trimmed = text.drop { $0.isWhitespace }.reversed().drop { $0.isWhitespace }.reversed()
+            let value = String(trimmed)
+            guard !value.isEmpty, !value.contains(where: \.isWhitespace) else { return nil }
+            let release = value.split(separator: ":").last.map(String.init) ?? value
+            guard release.hasPrefix("v") else { return nil }
+            let parts = release.dropFirst().split(separator: "-", maxSplits: 1)
+            let numbers = parts.first?.split(separator: ".", omittingEmptySubsequences: false) ?? []
+            guard numbers.count == 3, numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else {
+                return nil
+            }
+            if parts.count == 2 {
+                let suffix = parts[1]
+                guard suffix.hasPrefix("rc"), suffix.count > 2, suffix.dropFirst(2).allSatisfy(\.isNumber) else {
+                    return nil
+                }
+            }
+            return value
         }
     }
 

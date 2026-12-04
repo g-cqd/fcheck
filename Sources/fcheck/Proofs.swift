@@ -3,6 +3,7 @@ import AnalyzerCLI
 import ArgumentParser
 import FCheckCore
 import Foundation
+import ProcessSupport
 import ProjectModel
 import SourceCorpus
 import SwiftParser
@@ -83,7 +84,7 @@ struct Proofs: AsyncParsableCommand {
         if let lean = proofs.lean {
             let names = Set(annotations.filter { $0.prover == "lean" }.map(\.name))
                 .union(proofs.require.filter { $0.hasPrefix("lean:") }.map { String($0.dropFirst(5)) })
-            facts["lean"] = try leanFacts(lean, names: names.sorted(), base: base)
+            facts["lean"] = try await leanFacts(lean, names: names.sorted(), base: base)
         }
         if let tla = proofs.tla {
             facts["tla"] = Self.tlaFacts(tla, base: base)
@@ -118,12 +119,29 @@ struct Proofs: AsyncParsableCommand {
     }
 
     /// Runs the generated report program in the Lean project's environment.
-    private func leanFacts(_ lean: ProofConfiguration.Lean, names: [String], base: String) throws -> ProofFacts {
+    ///
+    /// The project must pin an exact Lean release in `lean-toolchain`: a proof checked by whichever Lean a channel
+    /// resolves to today is not the one checked tomorrow. Each `lake` run has a deadline and a scrubbed environment
+    /// (``ProofConfiguration/Lean/timeoutSeconds``, ``ProofConfiguration/Lean/environment``).
+    private func leanFacts(_ lean: ProofConfiguration.Lean, names: [String], base: String) async throws -> ProofFacts {
         guard !names.isEmpty else { return ProofFacts() }
         let project = lean.project.hasPrefix("/") ? lean.project : base + "/" + lean.project
+        let toolchainPath = project + "/lean-toolchain"
+        let toolchain = (try? BoundedFileReader.read(path: toolchainPath, cap: 4096))
+            .map { String(decoding: $0, as: UTF8.self) }
+        guard let toolchain else {
+            fail("no \(toolchainPath): pin the Lean release the proofs are checked with", status: .badConfiguration)
+        }
+        guard ProofConfiguration.Lean.pinnedRelease(toolchain: toolchain) != nil else {
+            fail(
+                "\(toolchainPath) names no exact Lean release (a channel such as stable or nightly moves): "
+                    + "pin one, as leanprover/lean4:v4.21.0",
+                status: .badConfiguration
+            )
+        }
         let lake = lean.lake ?? "lake"
         if !noBuild {
-            let build = try Self.execute(lake, ["build"], in: project)
+            let build = try await execute(lake, ["build"], in: project, lean: lean)
             if build.status != 0 {
                 fail("`lake build` failed in \(project):\n\(build.errors)", status: .internalFailure)
             }
@@ -137,7 +155,7 @@ struct Proofs: AsyncParsableCommand {
         } catch {
             fail("cannot write \(program.path): \(error)", status: .outputFailure)
         }
-        let run = try Self.execute(lake, ["env", "lean", program.path], in: project)
+        let run = try await execute(lake, ["env", "lean", program.path], in: project, lean: lean)
         let facts = LeanReport.facts(run.output)
         // A run that answered nothing did not get as far as the names: the imports failed.
         if !run.output.contains("FCHECK\t") {
@@ -174,29 +192,49 @@ struct Proofs: AsyncParsableCommand {
         return path.hasSuffix(".swift") && !excluded(path) ? [path] : []
     }
 
-    private static func execute(_ tool: String, _ arguments: [String], in directory: String) throws -> (
-        status: Int32, output: String, errors: String
-    ) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool] + arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: directory)
-        // stderr goes to a file and stdout to a pipe read to its end: neither can fill and block the child.
-        let errorFile = FileManager.default.temporaryDirectory.appendingPathComponent("fcheck-\(UUID().uuidString).err")
-        _ = FileManager.default.createFile(atPath: errorFile.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: errorFile) }
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = try FileHandle(forWritingTo: errorFile)
-        try process.run()
-        let out = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            String(decoding: out, as: UTF8.self),
-            String(decoding: (try? Data(contentsOf: errorFile)) ?? Data(), as: UTF8.self)
+    /// Runs `tool` (looked up on the scrubbed `PATH`) in `directory` with the project's deadline, at most
+    /// ``outputLimit`` bytes kept of each stream, and only the scrubbed environment plus what the configuration names.
+    private func execute(
+        _ tool: String,
+        _ arguments: [String],
+        in directory: String,
+        lean: ProofConfiguration.Lean
+    ) async throws -> (status: Int32, output: String, errors: String) {
+        let environment = BoundedProcess.environment(
+            .scrubbedAdding(Set(["ELAN_HOME"] + (lean.environment ?? []))),
+            source: ProcessInfo.processInfo.environment
         )
+        do {
+            let result = try await BoundedProcess.run(
+                "/usr/bin/env",
+                [tool] + arguments,
+                directory: directory,
+                environment: environment,
+                timeout: lean.timeout,
+                outputLimit: Self.outputLimit
+            )
+            if result.outputTruncated {
+                fail(
+                    "`\(tool) \(arguments.first ?? "")` wrote more than \(Self.outputLimit) bytes",
+                    status: .internalFailure
+                )
+            }
+            return (result.exitStatus, result.standardOutputText, result.standardErrorText)
+        } catch .timedOut(_, let after) {
+            fail(
+                "`\(tool) \(arguments.joined(separator: " "))` in \(directory) ran past its \(after) deadline "
+                    + "(proofs.lean.timeoutSeconds); it was stopped",
+                status: .internalFailure
+            )
+        } catch .cancelled {
+            throw CancellationError()
+        } catch {
+            fail("cannot run \(tool): \(error)", status: .internalFailure)
+        }
     }
+
+    /// The most each stream of a `lake` run keeps: a report of every cited name, with room to spare.
+    private static let outputLimit = 64 << 20
 
     private func report(_ findings: [ProofFinding], annotations: [ProofAnnotation]) {
         if format == "json" {
