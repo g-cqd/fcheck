@@ -3,6 +3,7 @@
 Release history for `fcheck`. Each release has a structured note in [`release-notes/`](release-notes/),
 which is also the body of its GitHub release.
 
+- [`v0.7.4`](release-notes/v0.7.4.md) (2026-12-04) — `fcheck proofs` runs `lake` bounded, with a scrubbed environment, against a pinned Lean; whole-job limits (exit 75); paths and the proofs configuration stay inside the project; the Linux archive ships no ICU.
 - [`v0.7.3`](release-notes/v0.7.3.md) (2026-12-01) — Refreshes `THIRD_PARTY_LICENSES.md` and pins `AnalyzerKit` `v0.8.3`.
 - [`v0.7.2`](release-notes/v0.7.2.md) (2026-12-01) — Opt-in Apalache Snowcat `--apalache-types`; `AnalyzerKit` `v0.8.2` (`87ebb49`).
 - [`v0.7.1`](release-notes/v0.7.1.md) (2026-12-01) — Fix nested-`withLock` `lock-gap` false positive on distinct mutexes; repin `AnalyzerKit` v0.8.1 + `AemiJSON` 6a621cb.
