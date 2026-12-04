@@ -2,12 +2,24 @@ import AemiJSON
 import AnalyzerCLI
 import ArgumentParser
 import FCheckCore
-import Foundation
 import ProcessSupport
 import ProjectModel
 import SourceCorpus
 import SwiftParser
 import SystemPackage
+
+#if canImport(FoundationEssentials)
+    import FoundationEssentials
+#else
+    import Foundation
+#endif
+#if canImport(Darwin)
+    import Darwin
+    private let processExit = Darwin.exit
+#else
+    import Glibc
+    private let processExit = Glibc.exit
+#endif
 
 /// `fcheck proofs`: checks that the code and its formal statements cite each other. Each `// @fc:proof` directive must
 /// name a statement its prover declares, resting on allowed axioms and unchanged since the lock; each required
@@ -179,7 +191,7 @@ struct Proofs: AsyncParsableCommand {
         let root = SourcePath.canonical(base)
         guard full == root || full.hasPrefix(root.hasSuffix("/") ? root : root + "/") else {
             write("\(ToolInfo.name): \(key) leads out of the project (\(path) is \(full))\n", to: .standardError)
-            Foundation.exit(ExitStatus.badConfiguration.rawValue)
+            processExit(ExitStatus.badConfiguration.rawValue)
         }
         return full
     }
@@ -196,7 +208,7 @@ struct Proofs: AsyncParsableCommand {
                 guard let bytes = try? BoundedFileReader.read(path: file, cap: 4 << 20) else { continue }
                 let text = String(decoding: bytes, as: UTF8.self)
                 if file.hasSuffix(".tla") {
-                    let name = (file as NSString).lastPathComponent.replacingOccurrences(of: ".tla", with: "")
+                    let name = URL(fileURLWithPath: file).lastPathComponent.replacing(".tla", with: "")
                     modules.append((name, text))
                 } else {
                     configurations.append(text)
@@ -293,6 +305,6 @@ struct Proofs: AsyncParsableCommand {
 
     private func fail(_ message: String, status: ExitStatus) -> Never {
         write("fcheck: \(message)\n", to: .standardError)
-        Foundation.exit(status.rawValue)
+        processExit(status.rawValue)
     }
 }

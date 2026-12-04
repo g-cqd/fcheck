@@ -1,5 +1,10 @@
-import Foundation
 public import Summaries
+
+#if canImport(FoundationEssentials)
+    import FoundationEssentials
+#else
+    import Foundation
+#endif
 
 /// A write that depends on a read of the same member made before a section boundary: a lock released, a block of a
 /// serial queue ended, an `await`. Between the two, another thread or task may have changed the member, so the write
