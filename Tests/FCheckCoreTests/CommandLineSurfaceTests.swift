@@ -247,6 +247,18 @@ import Testing
         }
     }
 
+    @Test(arguments: [["--index-store"], ["--index-store-path", "/nonexistent"], ["--index-store-build"]])
+    func `check refuses every index-store flag with 78 instead of ignoring it`(flag: [String]) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "fcheck-index-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.reentrant("A").write(to: root.appending(path: "A.swift"), atomically: true, encoding: .utf8)
+        let result = try Self.run(["check", root.path, "--no-cache"] + flag, in: root)
+        #expect(result.status == 78)
+        #expect(result.errors.contains("fcheck does not read the index store"), "\(flag): \(result.errors)")
+        #expect(result.errors.contains("\(flag[0])"), "\(flag): \(result.errors)")
+    }
+
     @Test func `check --identity index exits 78 with the shared message`() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "fcheck-identity-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

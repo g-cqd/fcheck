@@ -36,7 +36,19 @@ struct Check: AsyncParsableCommand {
     func run() async throws {
         if index.required {
             write(
-                IndexOptions.missingIndex(ToolInfo.name, reason: "fcheck does not yet read the index store") + "\n",
+                IndexOptions.missingIndex(ToolInfo.name, reason: "fcheck does not read the index store") + "\n",
+                to: .standardError
+            )
+            throw ExitCode(ExitStatus.badConfiguration.rawValue)
+        }
+        if index.requested {
+            // Accepted with the shared option group (ADR-0019), but never honoured: say so rather than run without it.
+            let flag =
+                index.indexStorePath != nil
+                ? "--index-store-path" : index.indexStoreBuild ? "--index-store-build" : "--index-store"
+            write(
+                "\(ToolInfo.name): \(flag) has no effect, fcheck does not read the index store; "
+                    + "its checks follow writes through the sources' own functions without it\n",
                 to: .standardError
             )
             throw ExitCode(ExitStatus.badConfiguration.rawValue)

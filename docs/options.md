@@ -43,10 +43,10 @@ all four; the model commands take Input and Cache.
 
 | Index Store | Default | What it does |
 | --- | --- | --- |
-| `--index-store` |  | Use the compiler's index store (macOS), discovered for the project. |
-| `--index-store-path <path>` |  | The index store to use; implies --index-store. |
-| `--index-store-build` |  | Build the project for an index store when none is found; implies --index-store. |
-| `--identity <mode>` | `syntactic` | How calls and type names are resolved: `syntactic` (default: only where the source proves it) or `index` (from the index store, required; exits 78 because `fcheck` does not yet open an index store). |
+| `--index-store` |  | Refused: `fcheck` does not read the index store, and exits 78. |
+| `--index-store-path <path>` |  | Refused like `--index-store`. |
+| `--index-store-build` |  | Refused like `--index-store`. |
+| `--identity <mode>` | `syntactic` | How calls and type names are resolved: `syntactic` (default: only where the source proves it) or `index` (from the index store, required; exits 78 because `fcheck` does not read the index store). |
 
 ### Choosing among them
 
