@@ -1,6 +1,6 @@
 # Working in `fcheck`
 
-Intra-procedural Swift obligation analyzer (`leak-on-exit`, `replace-not-durable`, `cut-then-decode`) (`g-cqd/fcheck`).
+Swift modeler and concurrency checker: class and state diagrams, TLA+ modules, `@fc:proof` citations, and the `reentrancy`, `lock-gap` and `stale-index` checks (`g-cqd/fcheck`).
 
 ## Engineering principles
 
