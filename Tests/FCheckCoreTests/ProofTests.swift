@@ -215,4 +215,106 @@ import Testing
         )
         #expect(zero.timeout == .seconds(1))
     }
+
+    @Test func `SMT-LIB2 specs expose whole-file and top-level definitions with trivia-insensitive fingerprints`() {
+        let specA = """
+            ; comment one
+            (set-logic QF_BV)
+            (declare-const pn (_ BitVec 64))
+            (define-fun max_pn () (_ BitVec 64) (_ bv4611686018427387903 64))
+            (check-sat)
+            """
+        let specSame = """
+            ; completely different comment!
+            (set-logic   QF_BV)
+            (declare-const pn (_ BitVec 64))
+            (define-fun max_pn () (_ BitVec 64)
+                (_ bv4611686018427387903 64))
+            (check-sat)
+            """
+        let specChanged = specA.replacing("4611686018427387903", with: "4611686018427387902")
+
+        let fA = SMT2Names.facts(modules: [("quic_pn", specA)])
+        let fSame = SMT2Names.facts(modules: [("quic_pn", specSame)])
+        let fChanged = SMT2Names.facts(modules: [("quic_pn", specChanged)])
+
+        #expect(fA.declarations.keys.sorted() == ["quic_pn", "quic_pn!max_pn", "quic_pn!pn"])
+        #expect(fA.declarations["quic_pn"]?.kind == "spec")
+        #expect(fA.declarations["quic_pn!max_pn"]?.kind == "definition")
+        #expect(fA.declarations["quic_pn!pn"]?.kind == "declaration")
+        #expect(fA.declarations["quic_pn"]?.statement == fSame.declarations["quic_pn"]?.statement)
+        #expect(fA.declarations["quic_pn!max_pn"]?.statement == fSame.declarations["quic_pn!max_pn"]?.statement)
+        #expect(fA.declarations["quic_pn"]?.statement != fChanged.declarations["quic_pn"]?.statement)
+        #expect(fA.declarations["quic_pn!max_pn"]?.statement != fChanged.declarations["quic_pn!max_pn"]?.statement)
+    }
+
+    @Test func `bidirectional lock flags Swift declaration body drift as proof-code-changed while ignoring comments`() {
+        let swiftV1 = """
+            struct Limiter {
+                // @fc:proof realizes smt2:quic_pn!max_pn
+                func check(_ pn: UInt64) -> Bool {
+                    pn <= 4611686018427387903
+                }
+            }
+            """
+        let swiftReformatted = """
+            struct Limiter {
+                /// Updated doc comment only.
+                // @fc:proof realizes smt2:quic_pn!max_pn
+                func check(_ pn: UInt64) -> Bool {
+                    // inline comment
+                    pn <= 4611686018427387903
+                }
+            }
+            """
+        let swiftDrifted = """
+            struct Limiter {
+                // @fc:proof realizes smt2:quic_pn!max_pn
+                func check(_ pn: UInt64) -> Bool {
+                    pn < 4611686018427387903
+                }
+            }
+            """
+        let smtFacts = [
+            "smt2": SMT2Names.facts(modules: [
+                ("quic_pn", "(define-fun max_pn () (_ BitVec 64) (_ bv4611686018427387903 64))")
+            ])
+        ]
+        let cfg = ProofConfiguration(smt2: .init(paths: ["docs/formal"]), require: ["smt2:quic_pn!max_pn"])
+        let scanV1 = Self.scan(swiftV1)
+        let lock = ProofCheck.lock(annotations: scanV1.annotations, facts: smtFacts)
+
+        // Comment/whitespace edit -> zero findings
+        let scanReformatted = Self.scan(swiftReformatted)
+        #expect(
+            ProofCheck.findings(
+                annotations: scanReformatted.annotations,
+                problems: [],
+                configuration: cfg,
+                facts: smtFacts,
+                lock: lock
+            ).isEmpty
+        )
+
+        // Semantic edit (`<=` -> `<`) -> proof-code-changed!
+        let scanDrifted = Self.scan(swiftDrifted)
+        let driftedFindings = ProofCheck.findings(
+            annotations: scanDrifted.annotations,
+            problems: [],
+            configuration: cfg,
+            facts: smtFacts,
+            lock: lock
+        )
+        #expect(driftedFindings.map(\.rule) == [.proofCodeChanged])
+        #expect(driftedFindings.first?.message.contains("Limiter.check(_:)") == true)
+    }
+
+    @Test func `unknown keys under proofs.smt2 are rejected`() throws {
+        let decoder = JSONDecoder()
+        #expect(throws: (any Error).self) {
+            try decoder.decode(ProofConfiguration.self, from: Data(#"{"smt2": {"path": ["docs/formal"]}}"#.utf8))
+        }
+        let ok = try decoder.decode(ProofConfiguration.self, from: Data(#"{"smt2": {"paths": ["docs/formal"]}}"#.utf8))
+        #expect(ok.provers == ["smt2"])
+    }
 }

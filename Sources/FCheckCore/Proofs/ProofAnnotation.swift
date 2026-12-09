@@ -27,6 +27,8 @@ public struct ProofAnnotation: Sendable, Equatable, Codable {
     public var column: Int
     /// The declaration the annotation is attached to (`Judge.selectionStages(_:)`); nil when it is attached to none.
     public var declaration: String?
+    /// Normalized AST token fingerprint of the cited declaration (trivia-insensitive SHA-256).
+    public var codeFingerprint: String?
 
     /// `prover:name`, as configuration and messages write it.
     public var reference: String { "\(prover):\(name)" }
@@ -39,7 +41,8 @@ public struct ProofAnnotation: Sendable, Equatable, Codable {
         path: String,
         line: Int,
         column: Int,
-        declaration: String?
+        declaration: String?,
+        codeFingerprint: String? = nil
     ) {
         self.role = role
         self.prover = prover
@@ -49,6 +52,7 @@ public struct ProofAnnotation: Sendable, Equatable, Codable {
         self.line = line
         self.column = column
         self.declaration = declaration
+        self.codeFingerprint = codeFingerprint
     }
 
     /// The directive in one comment's text, or nil when it is none. A comment that starts the directive but does not
@@ -130,7 +134,7 @@ public struct ProofAnnotationScan: Sendable {
         }
 
         /// Every directive in a token's leading comments: attached to `declaration` when the token starts one.
-        func collect(_ token: TokenSyntax, declaration: String?) {
+        func collect(_ token: TokenSyntax, declaration: String?, codeFingerprint: String?) {
             var offset = token.position
             for piece in token.leadingTrivia {
                 defer { offset = offset + piece.sourceLength }
@@ -161,7 +165,8 @@ public struct ProofAnnotationScan: Sendable {
                             path: path,
                             line: location.line,
                             column: location.column,
-                            declaration: declaration
+                            declaration: declaration,
+                            codeFingerprint: codeFingerprint
                         )
                     )
                 }
@@ -173,9 +178,13 @@ public struct ProofAnnotationScan: Sendable {
             if let parent = token.parent, let declaration = Self.declaration(of: parent),
                 declaration.firstToken(viewMode: .sourceAccurate) == token
             {
-                collect(token, declaration: name(of: declaration))
+                collect(
+                    token,
+                    declaration: name(of: declaration),
+                    codeFingerprint: ProofFingerprint.declaration(declaration)
+                )
             } else {
-                collect(token, declaration: nil)
+                collect(token, declaration: nil, codeFingerprint: nil)
             }
             return .visitChildren
         }

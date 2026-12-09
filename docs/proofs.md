@@ -30,7 +30,7 @@ is reported (`proof-unattached`).
 | `relies` | is correct because the statement holds (it narrows, skips or trusts on it). |
 | `checked` | tests the implementation against the statement (a differential test, a model test). |
 
-Names are the prover's: `lean:Litmus.Covering.close_exact` (the fully qualified Lean name), `tla:Module!Name`.
+Names are the prover's: `lean:Litmus.Covering.close_exact` (the fully qualified Lean name), `tla:Module!Name`, or `smt2:spec_stem` / `smt2:spec_stem!define_name`.
 
 ## Configuration
 
@@ -41,6 +41,7 @@ Under `proofs` in `.fcheck.json`:
   "proofs": {
     "lean": { "project": "proofs", "imports": ["Litmus"] },
     "tla": { "paths": ["docs/formal"] },
+    "smt2": { "paths": ["docs/formal"] },
     "require": ["lean:Litmus.Covering.close_exact", "lean:Litmus.Narrowing.no_lost_kill"],
     "axioms": ["propext", "Classical.choice", "Quot.sound"]
   }
@@ -55,6 +56,7 @@ Under `proofs` in `.fcheck.json`:
 | `lean.timeoutSeconds` | How long each `lake` run may take before its process group is stopped (exit 70). 1800 by default. |
 | `lean.environment` | Variables passed to `lake` beyond `PATH`, `HOME`, the locale, `TMPDIR`, `TERM` and `ELAN_HOME`. Nothing else of the environment (tokens, credentials, loader variables) reaches the prover. |
 | `tla.paths` | Directories (their `.tla` and `.cfg` files) or `.tla` files. |
+| `smt2.paths` | Directories (their `.smt2` files) or `.smt2` files. |
 | `require` | Statements some code must cite: the headline theorems. |
 | `axioms` | The axioms a cited Lean statement may rest on. Lean's standard three by default; `sorryAx` is never allowed. |
 
@@ -76,6 +78,7 @@ it resolves to that day. Each `lake` run keeps at most 64 MiB of each output str
 | `proof-uncited` | error | A `require`d statement is cited by no code. |
 | `proof-unknown-prover` | error | A directive names a prover `proofs` does not set up. |
 | `proof-changed` | warning | A cited statement changed since `.fcheck-proofs.json` was written. |
+| `proof-code-changed` | warning | A cited Swift declaration's AST changed since `.fcheck-proofs.json` was written. |
 | `proof-unattached` | warning | A directive is malformed, or not directly before a declaration. |
 
 Exit status: 1 when an error is reported (or a warning, with `--strict`), 0 otherwise; 64 for a bad argument, 78 for a
@@ -97,8 +100,10 @@ what the code cites exists. Run TLC (and a buggy configuration that must fail) i
 
 ## The lock
 
-`.fcheck-proofs.json` records each cited statement's fingerprint. When a statement changes, every declaration citing it
-is reported (`proof-changed`) until someone re-reads that code against the new statement and runs `--write-lock`.
+`.fcheck-proofs.json` is bidirectional: it records both each cited formal statement's fingerprint (`statements`) and each
+cited Swift declaration's trivia-insensitive AST token fingerprint (`declarations`). When a formal statement changes,
+every declaration citing it is reported (`proof-changed`); when a cited Swift declaration's code changes, it is
+reported (`proof-code-changed`) until someone re-verifies code and proof together and runs `--write-lock`.
 Commit the lock.
 
 ## In CI

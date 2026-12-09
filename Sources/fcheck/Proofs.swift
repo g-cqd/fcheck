@@ -101,6 +101,9 @@ struct Proofs: AsyncParsableCommand {
         if let tla = proofs.tla {
             facts["tla"] = Self.tlaFacts(tla, base: base)
         }
+        if let smt2 = proofs.smt2 {
+            facts["smt2"] = Self.smt2Facts(smt2, base: base)
+        }
 
         let lockPath = base + "/" + ProofLock.fileName
         if writeLock {
@@ -113,7 +116,10 @@ struct Proofs: AsyncParsableCommand {
             } catch {
                 fail("cannot write \(lockPath): \(error)", status: .outputFailure)
             }
-            note("fcheck: recorded \(lock.statements.count) statement(s) in \(lockPath)")
+            let declCount = lock.declarations?.count ?? 0
+            note(
+                "fcheck: recorded \(lock.statements.count) statement(s) and \(declCount) declaration(s) in \(lockPath)"
+            )
         }
         let lock = (try? Data(contentsOf: URL(fileURLWithPath: lockPath))).flatMap {
             try? AemiJSON.JSONDecoder().decode(ProofLock.self, from: [UInt8]($0))
@@ -199,23 +205,50 @@ struct Proofs: AsyncParsableCommand {
     private static func tlaFacts(_ tla: ProofConfiguration.TLA, base: String) -> ProofFacts {
         var modules: [(name: String, text: String)] = []
         var configurations: [String] = []
-        for path in tla.paths {
-            let full = confined(path, base: base, key: "proofs.tla.paths")
-            let files =
-                full.hasSuffix(".tla")
-                ? [full] : SourceDiscovery.files(under: full) { $0.hasSuffix(".tla") || $0.hasSuffix(".cfg") }
-            for file in files {
-                guard let bytes = try? BoundedFileReader.read(path: file, cap: 4 << 20) else { continue }
-                let text = String(decoding: bytes, as: UTF8.self)
-                if file.hasSuffix(".tla") {
-                    let name = URL(fileURLWithPath: file).lastPathComponent.replacing(".tla", with: "")
-                    modules.append((name, text))
-                } else {
-                    configurations.append(text)
-                }
+        for (file, text) in readProofFiles(
+            paths: tla.paths,
+            extensions: [".tla", ".cfg"],
+            base: base,
+            key: "proofs.tla.paths"
+        ) {
+            if file.hasSuffix(".tla") {
+                modules.append((URL(fileURLWithPath: file).lastPathComponent.replacing(".tla", with: ""), text))
+            } else {
+                configurations.append(text)
             }
         }
         return TLANames.facts(modules: modules, configurations: configurations)
+    }
+
+    private static func smt2Facts(_ smt2: ProofConfiguration.SMT2, base: String) -> ProofFacts {
+        let modules = readProofFiles(
+            paths: smt2.paths,
+            extensions: [".smt2"],
+            base: base,
+            key: "proofs.smt2.paths"
+        ).map { (URL(fileURLWithPath: $0.file).lastPathComponent.replacing(".smt2", with: ""), $0.text) }
+        return SMT2Names.facts(modules: modules)
+    }
+
+    private static func readProofFiles(
+        paths: [String],
+        extensions: [String],
+        base: String,
+        key: String
+    ) -> [(file: String, text: String)] {
+        var result: [(file: String, text: String)] = []
+        for path in paths {
+            let full = confined(path, base: base, key: key)
+            let files =
+                extensions.contains(where: { full.hasSuffix($0) })
+                ? [full]
+                : SourceDiscovery.files(under: full) { f in extensions.contains(where: { f.hasSuffix($0) }) }
+            for file in files {
+                guard let bytes = try? BoundedFileReader.read(path: file, cap: 4 << 20) else { continue }
+                result.append((file, String(decoding: bytes, as: UTF8.self)))
+            }
+        }
+        return result
     }
 
     private static func swiftFiles(_ path: String, excluded: @escaping @Sendable (String) -> Bool) -> [String] {

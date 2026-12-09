@@ -127,3 +127,87 @@ public enum TLANames {
         return facts
     }
 }
+
+/// The SMT-LIB2 side: each `.smt2` file exposes both the whole specification (`<stem>`, kind `spec`)
+/// and every top-level `define-fun`, `define-fun-rec`, `declare-const`, and `declare-fun`
+/// (`<stem>!<name>`), each fingerprinted by SHA-256 of its comment/whitespace-normalized S-expression.
+public enum SMT2Names {
+    public static func facts(modules: [(name: String, text: String)]) -> ProofFacts {
+        var facts = ProofFacts()
+        for module in modules {
+            facts.declarations[module.name] = ProofDeclaration(
+                kind: "spec",
+                statement: ProofFingerprint.smt2(module.text)
+            )
+            for expr in topLevelExpressions(in: module.text) {
+                let normalized = ProofFingerprint.normalizeSMT2(expr)
+                guard normalized.hasPrefix("("), normalized.hasSuffix(")") else { continue }
+                let inner = normalized.dropFirst().dropLast()
+                let tokens = inner.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+                guard tokens.count >= 2 else { continue }
+                let head = tokens[0]
+                let kind: String
+                switch head {
+                case "define-fun", "define-fun-rec": kind = "definition"
+                case "declare-const", "declare-fun": kind = "declaration"
+                default: continue
+                }
+                let rawName = String(tokens[1])
+                guard !rawName.isEmpty, !rawName.hasPrefix("(") else { continue }
+                facts.declarations["\(module.name)!\(rawName)"] = ProofDeclaration(
+                    kind: kind,
+                    statement: ProofFingerprint.sha256Hex([UInt8](normalized.utf8))
+                )
+            }
+        }
+        return facts
+    }
+
+    private static func topLevelExpressions(in text: String) -> [String] {
+        var expressions: [String] = []
+        var depth = 0
+        var inString = false
+        var inComment = false
+        var current: [Character] = []
+
+        for ch in text {
+            if inComment {
+                if ch == "\n" || ch == "\r" {
+                    inComment = false
+                    if depth > 0 { current.append(" ") }
+                }
+                continue
+            }
+            if inString {
+                if depth > 0 { current.append(ch) }
+                if ch == "\"" { inString = false }
+                continue
+            }
+            if ch == ";" {
+                inComment = true
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+                if depth > 0 { current.append(ch) }
+                continue
+            }
+            if ch == "(" {
+                if depth == 0 { current.removeAll(keepingCapacity: true) }
+                depth += 1
+                current.append(ch)
+            } else if ch == ")" {
+                if depth > 0 {
+                    current.append(ch)
+                    depth -= 1
+                    if depth == 0 {
+                        expressions.append(String(current))
+                    }
+                }
+            } else if depth > 0 {
+                current.append(ch)
+            }
+        }
+        return expressions
+    }
+}

@@ -107,8 +107,23 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
         }
     }
 
+    public struct SMT2: Codable, Sendable, Equatable {
+        /// Directories or `.smt2` files, relative to the configuration file.
+        public var paths: [String]
+
+        public init(paths: [String]) { self.paths = paths }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable { case paths }
+
+        public init(from decoder: any Decoder) throws {
+            try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.smt2")
+            paths = try decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .paths)
+        }
+    }
+
     public var lean: Lean?
     public var tla: TLA?
+    public var smt2: SMT2?
     /// `prover:name` statements that some code must cite: the headline theorems.
     public var require: [String]
     /// The axioms a cited Lean statement may rest on; Lean's standard three by default. `sorryAx` is never allowed.
@@ -116,20 +131,28 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
 
     public static let standardAxioms = ["Classical.choice", "Quot.sound", "propext"]
 
-    public init(lean: Lean? = nil, tla: TLA? = nil, require: [String] = [], axioms: [String] = standardAxioms) {
+    public init(
+        lean: Lean? = nil,
+        tla: TLA? = nil,
+        smt2: SMT2? = nil,
+        require: [String] = [],
+        axioms: [String] = standardAxioms
+    ) {
         self.lean = lean
         self.tla = tla
+        self.smt2 = smt2
         self.require = require
         self.axioms = axioms
     }
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case lean, tla, require, axioms }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case lean, tla, smt2, require, axioms }
 
     public init(from decoder: any Decoder) throws {
         try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs")
         let values = try decoder.container(keyedBy: CodingKeys.self)
         lean = try values.decodeIfPresent(Lean.self, forKey: .lean)
         tla = try values.decodeIfPresent(TLA.self, forKey: .tla)
+        smt2 = try values.decodeIfPresent(SMT2.self, forKey: .smt2)
         require = try values.decodeIfPresent([String].self, forKey: .require) ?? []
         axioms = try values.decodeIfPresent([String].self, forKey: .axioms) ?? Self.standardAxioms
     }
@@ -139,6 +162,7 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
         var names: Set<String> = []
         if lean != nil { names.insert("lean") }
         if tla != nil { names.insert("tla") }
+        if smt2 != nil { names.insert("smt2") }
         return names
     }
 }
@@ -147,10 +171,19 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
 /// changed since the code citing it was last read against it.
 public struct ProofLock: Codable, Sendable, Equatable {
     public var version = 1
-    /// `prover:name` → statement fingerprint.
+    /// `prover:name` → formal statement fingerprint.
     public var statements: [String: String]
+    /// `<declaration>|<prover:name>` → normalized Swift declaration AST fingerprint (bidirectional drift check).
+    public var declarations: [String: String]?
 
-    public init(statements: [String: String] = [:]) { self.statements = statements }
+    public init(statements: [String: String] = [:], declarations: [String: String]? = nil) {
+        self.statements = statements
+        self.declarations = declarations
+    }
+
+    public static func declarationKey(declaration: String, reference: String) -> String {
+        "\(declaration)|\(reference)"
+    }
 
     public static let fileName = ".fcheck-proofs.json"
 }
@@ -166,6 +199,8 @@ public struct ProofFinding: Sendable, Equatable, Codable {
         case proofUncited = "proof-uncited"
         /// A cited statement changed since the lock was written: read the citing code against it again.
         case proofChanged = "proof-changed"
+        /// A cited Swift declaration's AST changed since the lock was written: re-verify it against the proof.
+        case proofCodeChanged = "proof-code-changed"
         /// A directive that is malformed, or not directly before a declaration.
         case proofUnattached = "proof-unattached"
         /// A directive naming a prover the configuration does not set up.
@@ -173,7 +208,7 @@ public struct ProofFinding: Sendable, Equatable, Codable {
 
         public var severity: Severity {
             switch self {
-            case .proofChanged, .proofUnattached: .warning
+            case .proofChanged, .proofCodeChanged, .proofUnattached: .warning
             default: .error
             }
         }
@@ -185,6 +220,8 @@ public struct ProofFinding: Sendable, Equatable, Codable {
             case .proofUncited: "A required statement is not cited by any code."
             case .proofChanged:
                 "A cited statement changed since the lock: re-read the code citing it, then --write-lock."
+            case .proofCodeChanged:
+                "A cited declaration changed since the lock: re-verify it against its proof, then --write-lock."
             case .proofUnattached: "A @fc:proof directive is malformed or not directly before a declaration."
             case .proofUnknownProver: "A @fc:proof directive names a prover the configuration does not set up."
             }
@@ -270,6 +307,19 @@ public enum ProofCheck {
                     )
                 )
             }
+            if let lock, let declName = annotation.declaration, let currentCode = annotation.codeFingerprint,
+                let lockedCode = lock.declarations?[
+                    ProofLock.declarationKey(declaration: declName, reference: annotation.reference)
+                ],
+                lockedCode != currentCode
+            {
+                findings.append(
+                    finding(
+                        .proofCodeChanged,
+                        "\(declName) changed since the lock for \(annotation.reference): re-verify the implementation against the proof, then run with --write-lock"
+                    )
+                )
+            }
         }
         let cited = Set(annotations.map(\.reference))
         for required in configuration.require where !cited.contains(required) {
@@ -282,15 +332,19 @@ public enum ProofCheck {
         }
     }
 
-    /// The lock for the cited statements as they are now.
+    /// The lock for the cited statements and Swift declarations as they are now.
     public static func lock(annotations: [ProofAnnotation], facts: [String: ProofFacts]) -> ProofLock {
         var statements: [String: String] = [:]
+        var declarations: [String: String] = [:]
         for annotation in annotations {
             if let statement = facts[annotation.prover]?.declarations[annotation.name]?.statement {
                 statements[annotation.reference] = statement
             }
+            if let declName = annotation.declaration, let code = annotation.codeFingerprint {
+                declarations[ProofLock.declarationKey(declaration: declName, reference: annotation.reference)] = code
+            }
         }
-        return ProofLock(statements: statements)
+        return ProofLock(statements: statements, declarations: declarations.isEmpty ? nil : declarations)
     }
 }
 
