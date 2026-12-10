@@ -123,10 +123,20 @@ extension SpecLowering {
         }
         if dialect == .lean, let member = expr.as(MemberAccessExprSyntax.self),
             let base = member.base?.trimmedDescription,
-            let specType = SpecType.parse(base), case .int = specType
+            let specType = SpecType.parse(base), case .int(let bits, let signed) = specType
         {
-            if member.declName.baseName.text == "min" { return "\(specType.leanType).minValue" }
-            if member.declName.baseName.text == "max" { return "\(specType.leanType).maxValue" }
+            if member.declName.baseName.text == "min" {
+                return signed ? "(-(\(UInt64(1) << (bits - 1))))" : "0"
+            }
+            if member.declName.baseName.text == "max" {
+                let maxVal: UInt64 =
+                    if signed {
+                        bits == 64 ? UInt64(Int64.max) : ((UInt64(1) << (bits - 1)) - 1)
+                    } else {
+                        bits == 64 ? UInt64.max : ((UInt64(1) << bits) - 1)
+                    }
+                return "\(maxVal)"
+            }
         }
         if let prefix = expr.as(PrefixOperatorExprSyntax.self) {
             let op = prefix.operator.text
