@@ -506,4 +506,76 @@ import Testing
         ])
         #expect(checkStale.status == 1)
     }
+
+    @Test(.enabled(if: hasZ3))
+    func `Z3 verifies integer truncatingIfNeeded, bitPattern, and checked narrowing range traps`() throws {
+        // Exact SwissTable controlTag pattern: `UInt8(truncatingIfNeeded: (hashHi & 0x7F) | 0x80)`!
+        let trunc = try Self.verifyAll(
+            """
+            @Spec(ensures: ["result >= 128", "result != 0"])
+            func controlTag(_ hashHi: UInt64) -> UInt8 {
+                return UInt8(truncatingIfNeeded: (hashHi & 0x7F) | 0x80)
+            }
+            """
+        )
+        for (ob, verdict, raw) in trunc { #expect(verdict == ob.expected, "controlTag \(ob.id): \(raw)") }
+
+        // Checked narrowing `UInt8(x)` passes when `x <= 255`, and fails trap-freedom when unguarded!
+        let checkedOk = try Self.verifyAll(
+            """
+            @Spec(requires: "x <= 255", ensures: "UInt64(result) == x")
+            func safeNarrow(_ x: UInt64) -> UInt8 {
+                return UInt8(x)
+            }
+            """
+        )
+        for (ob, verdict, raw) in checkedOk { #expect(verdict == ob.expected, "safeNarrow \(ob.id): \(raw)") }
+
+        let checkedBad = try Self.verifyAll(
+            """
+            @Spec(requires: "x <= 256")
+            func buggyNarrow(_ x: UInt64) -> UInt8 {
+                return UInt8(x)
+            }
+            """
+        )
+        let narrowTrap = try #require(checkedBad.first { $0.ob.kind == .trapFreedom })
+        #expect(narrowTrap.verdict == "sat", "x == 256 must trigger checked narrowing overflow trap")
+
+        // `bitPattern:` reinterprets negative Int64 as UInt64 >= 2^63 without trapping.
+        let bitPat = try Self.verifyAll(
+            """
+            @Spec(requires: "x < 0", ensures: "result >= 0x8000000000000000")
+            func negBits(_ x: Int64) -> UInt64 {
+                return UInt64(bitPattern: x)
+            }
+            """
+        )
+        for (ob, verdict, raw) in bitPat { #expect(verdict == ob.expected, "negBits \(ob.id): \(raw)") }
+    }
+
+    @Test func `SILParser extracts functions, basic blocks, and cond_fail trap sites`() throws {
+        let sampleSIL = """
+            // Math.wrapping(_:_:)
+            sil hidden @$s4Math8wrappingyS2i_SitF : $@convention(thin) (Int, Int) -> Int {
+            bb0(%0 : $Int, %1 : $Int):
+              %4 = builtin "add_Int64"(%2 : $Builtin.Int64, %3 : $Builtin.Int64) : $Builtin.Int64
+              return %5 : $Int
+            } // end sil function '$s4Math8wrappingyS2i_SitF'
+
+            // Math.checked(_:_:)
+            sil hidden @$s4Math7checkedyS2i_SitF : $@convention(thin) (Int, Int) -> Int {
+            bb0(%0 : $Int, %1 : $Int):
+              cond_fail %5 : $Builtin.Int1, "arithmetic overflow"
+              return %6 : $Int
+            } // end sil function '$s4Math7checkedyS2i_SitF'
+            """
+        let functions = SILParser.parse(sampleSIL)
+        #expect(functions.count == 2)
+        let wrapping = try #require(SILParser.find(functionName: "wrapping", in: functions))
+        #expect(wrapping.isTrapFreeInSIL)
+        let checked = try #require(SILParser.find(functionName: "checked", in: functions))
+        #expect(!checked.isTrapFreeInSIL)
+        #expect(checked.trapSites == [.init(block: "bb0", message: "arithmetic overflow")])
+    }
 }

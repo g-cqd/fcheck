@@ -139,6 +139,7 @@ contiguous buffers (`Span<T>`, `MutableSpan<T>`, `[T]`, `InlineArray<N, T>`), lo
 | `--emit-checks <file>` | Write deterministic seeded Swift Testing contract checks to `<file>`. |
 | `--check-generated` | Fail (exit 1) if any `--emit-*` target differs from the newly generated content (CI freshness gate). |
 | `--module-name <name>` | Module name used for `--emit-lean`, `--emit-lean-project`, `--emit-rocq`, and `--emit-checks` (default: `Spec`). |
+| `--audit-sil` | Emit optimized canonical SIL via `swiftc -emit-sil -O` and report any remaining `cond_fail` trap sites alongside SMT obligations. |
 | `--format <xcode\|json>` | Output format (`xcode` or `json`, default: `xcode`). |
 | `--quiet` | Suppress summary messages on stderr (errors only). |
 

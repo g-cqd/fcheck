@@ -233,11 +233,98 @@ extension BitVecVCGen.Builder {
             let cmp = callee == "min" ? (signed ? "bvslt" : "bvult") : (signed ? "bvsgt" : "bvugt")
             return .init(smt: "(ite (\(cmp) \(lhs.smt) \(rhs.smt)) \(lhs.smt) \(rhs.smt))", type: lhs.type)
         }
+        // Fixed-width Swift integer conversions: `T(x)`, `T(truncatingIfNeeded: x)`, `T(bitPattern: x)`.
+        if let targetType = SpecType.parse(callee), case .int = targetType, args.count == 1 {
+            return try lowerIntConversion(to: targetType, arg: args[0], in: ctx)
+        }
         let lookupName = callee.hasPrefix("Self.") ? String(callee.dropFirst(5)) : callee
         if let target = catalog.lookup(callee: lookupName, arity: args.count, enclosingType: contract.enclosingType) {
             return try lowerCatalogCall(target, arguments: args, in: ctx)
         }
         throw .unsupported("unsupported function call `\(call.trimmedDescription)` in `\(functionName)`")
+    }
+
+    private mutating func lowerIntConversion(
+        to targetType: SpecType,
+        arg: LabeledExprSyntax,
+        in ctx: BitVecVCGen.LowerContext
+    ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
+        guard case .int(let dstBits, let dstSigned) = targetType else {
+            throw .unsupported("expected integer target type")
+        }
+        let src = try lower(arg.expression, in: ctx)
+        guard case .int(let srcBits, let srcSigned) = src.type else {
+            throw .unsupported("integer conversion requires integer source expression")
+        }
+        let label = arg.label?.text ?? ""
+        switch label {
+        case "bitPattern":
+            guard srcBits == dstBits else {
+                throw .unsupported("`bitPattern:` conversion requires equal bit widths (\(srcBits) vs \(dstBits))")
+            }
+            return .init(smt: src.smt, type: targetType)
+
+        case "truncatingIfNeeded":
+            return .init(
+                smt: Self.resizeBitVec(src.smt, from: srcBits, signed: srcSigned, to: dstBits),
+                type: targetType
+            )
+
+        case "":
+            if ctx.checkTraps {
+                let inRange = Self.conversionRangeCheck(
+                    src.smt,
+                    srcBits: srcBits,
+                    srcSigned: srcSigned,
+                    dstBits: dstBits,
+                    dstSigned: dstSigned
+                )
+                if inRange != "true" {
+                    checks.append(
+                        .init(
+                            kind: .trapFreedom,
+                            description:
+                                "checked conversion `\(targetType.swiftType)(\(arg.expression.trimmedDescription))` is in range",
+                            pathCond: ctx.pathCond,
+                            condition: inRange
+                        )
+                    )
+                }
+            }
+            return .init(
+                smt: Self.resizeBitVec(src.smt, from: srcBits, signed: srcSigned, to: dstBits),
+                type: targetType
+            )
+
+        default:
+            throw .unsupported("unsupported integer initializer label `\(label):`")
+        }
+    }
+
+    private static func resizeBitVec(_ term: String, from srcBits: Int, signed: Bool, to dstBits: Int) -> String {
+        if srcBits == dstBits { return term }
+        if dstBits < srcBits { return "((_ extract \(dstBits - 1) 0) \(term))" }
+        let ext = signed ? "sign_extend" : "zero_extend"
+        return "((_ \(ext) \(dstBits - srcBits)) \(term))"
+    }
+
+    private static func conversionRangeCheck(
+        _ term: String,
+        srcBits: Int,
+        srcSigned: Bool,
+        dstBits: Int,
+        dstSigned: Bool
+    ) -> String {
+        let wideBits = max(srcBits, dstBits) + 1
+        let wideSrc = resizeBitVec(term, from: srcBits, signed: srcSigned, to: wideBits)
+        let lo = dstSigned ? signedMinBitVec(bits: dstBits) : "(_ bv0 \(dstBits))"
+        let hi =
+            dstSigned
+            ? "#x7" + String(repeating: "f", count: (dstBits / 4) - 1)
+            : "#x" + String(repeating: "f", count: dstBits / 4)
+        let wideLo = resizeBitVec(lo, from: dstBits, signed: dstSigned, to: wideBits)
+        let wideHi = resizeBitVec(hi, from: dstBits, signed: dstSigned, to: wideBits)
+        return "(and (bvsge \(wideSrc) \(wideLo)) (bvsle \(wideSrc) \(wideHi)))"
     }
 
     private mutating func lowerCatalogCall(

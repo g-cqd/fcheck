@@ -62,6 +62,11 @@ struct Verify: AsyncParsableCommand {
     )
     var moduleName: String = "Spec"
 
+    @Flag(
+        help: "Also emit optimized canonical SIL via `swiftc -emit-sil -O` and report any remaining `cond_fail` traps."
+    )
+    var auditSil = false
+
     @Option(help: "xcode or json.")
     var format: String = "xcode"
 
@@ -81,6 +86,7 @@ struct Verify: AsyncParsableCommand {
         let line: Int
         let status: String
         let obligations: [ObligationResult]
+        let silTraps: [String]?
         let error: String?
     }
 
@@ -107,12 +113,21 @@ struct Verify: AsyncParsableCommand {
         }
         let catalog = SpecScan.catalog(from: scans)
         let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
+        let silByFile = auditSil ? try await captureSILByFile(files) : [:]
 
         var anyFailed = try emitRequestedArtifacts(contracts: verifiable)
         var results: [FunctionResult] = []
         var smtFiles: [String: String] = [:]
 
         for contract in verifiable {
+            let silTraps: [String]? =
+                if auditSil, let funcs = silByFile[contract.path],
+                    let matched = SILParser.find(functionName: contract.name, in: funcs)
+                {
+                    matched.trapSites.map { "\($0.block): \($0.message)" }
+                } else {
+                    nil
+                }
             do {
                 let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
                 smtFiles["\(contract.name).smt2"] = unit.combinedSMT2
@@ -125,6 +140,7 @@ struct Verify: AsyncParsableCommand {
                         line: contract.line,
                         status: fnFailed ? "failed" : (noSolve ? "generated" : "proved"),
                         obligations: obResults,
+                        silTraps: silTraps,
                         error: nil
                     )
                 )
@@ -137,6 +153,7 @@ struct Verify: AsyncParsableCommand {
                         line: contract.line,
                         status: "unsupported",
                         obligations: [],
+                        silTraps: silTraps,
                         error: "\(error)"
                     )
                 )
@@ -308,6 +325,25 @@ struct Verify: AsyncParsableCommand {
                 to: .standardError
             )
         }
+    }
+
+    private func captureSILByFile(_ files: [String]) async throws -> [String: [SILFunction]] {
+        let env = BoundedProcess.environment(.scrubbedAdding([]), source: ProcessInfo.processInfo.environment)
+        var out: [String: [SILFunction]] = [:]
+        for file in files {
+            let result = try? await BoundedProcess.run(
+                "/usr/bin/env",
+                ["swiftc", "-emit-sil", "-O", "-parse-as-library", file],
+                directory: FileManager.default.currentDirectoryPath,
+                environment: env,
+                timeout: .seconds(max(1, timeoutSeconds)),
+                outputLimit: ProofCLISupport.outputLimit
+            )
+            if let result, result.exitStatus == 0 {
+                out[file] = SILParser.parse(result.standardOutputText)
+            }
+        }
+        return out
     }
 
     private static func swiftFiles(_ path: String, root: String) -> [String] {
