@@ -87,7 +87,7 @@ def isSupportedBitWidth_post (bits : Int64) (result : Bool) : Prop :=
 
 /-- Executable Lean 4 model lifted from `SpecType.isSupportedBitWidth(_:)`. -/
 def isSupportedBitWidth (bits : Int64) : Bool :=
-  ((((bits == 8) || (bits == 16)) || (bits == 32)) || (bits == 64))
+  ((((decide (bits = 8)) || (decide (bits = 16))) || (decide (bits = 32))) || (decide (bits = 64)))
 
 /-- Kernel-checked functional specification theorem for `SpecType.isSupportedBitWidth(_:)`. -/
 theorem isSupportedBitWidth_spec (bits : Int64) :
@@ -105,7 +105,7 @@ def needsNarrowingRangeCheck_post (fromBits : Int64) (toBits : Int64) (fromSigne
 
 /-- Executable Lean 4 model lifted from `SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)`. -/
 def needsNarrowingRangeCheck (fromBits : Int64) (toBits : Int64) (fromSigned : Bool) (toSigned : Bool) : Bool :=
-  if (toBits < fromBits) then true else if (fromSigned ≠ toSigned) then ((toBits == fromBits) || fromSigned) else false
+  if (toBits < fromBits) then true else if (fromSigned ≠ toSigned) then ((decide (toBits = fromBits)) || fromSigned) else false
 
 /-- Kernel-checked functional specification theorem for `SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)`. -/
 theorem needsNarrowingRangeCheck_spec (fromBits : Int64) (toBits : Int64) (fromSigned : Bool) (toSigned : Bool) :

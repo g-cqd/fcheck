@@ -162,6 +162,13 @@ extension SpecLowering {
                     "(\(fn) \(renderExpr(args[0].expression, dialect: dialect, asProp: false)) \(renderExpr(args[1].expression, dialect: dialect, asProp: false)))"
             }
             if callee == "old", let first = args.first { return "old_\(first.expression.trimmedDescription)" }
+            if dialect == .lean, args.count == 1, let target = SpecType.parse(callee),
+                case .int(let bits, let signed) = target
+            {
+                let inner = renderExpr(args[0].expression, dialect: .lean, asProp: false)
+                let ctor = signed ? "Int\(bits).ofBitVec" : "UInt\(bits).ofBitVec"
+                return "(\(ctor) (BitVec.zeroExtend \(bits) (\(inner)).toBitVec))"
+            }
         }
         if let infix = expr.as(InfixOperatorExprSyntax.self) {
             let op = infix.operator.trimmedDescription
@@ -176,8 +183,15 @@ extension SpecLowering {
             }
             let l = renderExpr(infix.leftOperand, dialect: dialect, asProp: false)
             let r = renderExpr(infix.rightOperand, dialect: dialect, asProp: false)
-            if dialect == .lean && !asProp && ["<", "<=", ">", ">="].contains(op) {
-                let propOp = op == "<=" ? "≤" : (op == ">=" ? "≥" : op)
+            if dialect == .lean && !asProp && ["<", "<=", ">", ">=", "==", "!="].contains(op) {
+                let propOp =
+                    switch op {
+                    case "<=": "≤"
+                    case ">=": "≥"
+                    case "==": "="
+                    case "!=": "≠"
+                    default: op
+                    }
                 return "(decide (\(l) \(propOp) \(r)))"
             }
             return "(\(l) \(mapOperator(op, dialect: dialect, asProp: asProp)) \(r))"
