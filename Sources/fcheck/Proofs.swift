@@ -238,7 +238,8 @@ struct Proofs: AsyncParsableCommand {
                 configuration: proofs,
                 facts: facts,
                 provers: proverSummaries,
-                findings: findings
+                findings: findings,
+                rootPath: base
             )
             var encoder = AemiJSON.JSONEncoder()
             encoder.prettyPrinted = true

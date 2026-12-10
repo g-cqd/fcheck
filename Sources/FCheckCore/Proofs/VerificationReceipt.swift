@@ -105,7 +105,8 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         configuration: ProofConfiguration,
         facts: [String: ProofFacts],
         provers: [ProverSummary],
-        findings: [ProofFinding]
+        findings: [ProofFinding],
+        rootPath: String? = nil
     ) -> Self {
         let hasError = findings.contains { $0.severity == .error }
         let hasWarning = findings.contains { $0.severity == .warning }
@@ -113,13 +114,20 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         let status: Status =
             if hasError { .failed } else if hasWarning || hasSyntaxOnly { .tainted } else { .verified }
 
+        let prefix = rootPath.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let relativize: (String) -> String = { path in
+            if let prefix, path.hasPrefix(prefix) {
+                return String(path.dropFirst(prefix.count))
+            }
+            return path
+        }
         let citations = annotations.map { ann in
             let decl = facts[ann.prover]?.declarations[ann.name]
             return CitationSummary(
                 role: ann.role,
                 reference: ann.reference,
                 declaration: ann.declaration ?? "?",
-                path: ann.path,
+                path: relativize(ann.path),
                 line: ann.line,
                 codeFingerprint: ann.codeFingerprint,
                 statementFingerprint: decl?.statement,

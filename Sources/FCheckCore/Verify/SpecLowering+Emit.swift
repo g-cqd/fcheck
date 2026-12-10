@@ -68,33 +68,53 @@ extension SpecLowering {
 
     static func liftBodyToLean(_ body: CodeBlockSyntax?) -> String? {
         guard let body else { return nil }
-        let items = Array(body.statements)
-        guard items.count == 1, let only = items.first else { return nil }
-        switch only.item {
-        case .stmt(let stmt):
-            if let ret = stmt.as(ReturnStmtSyntax.self), let expr = ret.expression {
-                return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
-            }
-            return nil
-        case .expr(let expr):
-            if let ifExpr = expr.as(IfExprSyntax.self) { return liftIfToLean(ifExpr) }
-            return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
-        case .decl:
-            return nil
-        }
+        return liftStatementsToLean(Array(body.statements))
     }
 
-    private static func liftIfToLean(_ ifExpr: IfExprSyntax) -> String? {
+    private static func liftStatementsToLean(_ items: [CodeBlockItemSyntax]) -> String? {
+        guard let first = items.first else { return nil }
+        if items.count == 1 {
+            switch first.item {
+            case .stmt(let stmt):
+                if let ret = stmt.as(ReturnStmtSyntax.self), let expr = ret.expression {
+                    return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
+                }
+                return nil
+            case .expr(let expr):
+                if let ifExpr = expr.as(IfExprSyntax.self) { return liftIfToLean(ifExpr, fallback: nil) }
+                return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
+            case .decl:
+                return nil
+            }
+        }
+        // Lift guard-style `if cond { return a }; <rest>` into `if cond then a else <rest>`.
+        let rest = Array(items.dropFirst())
+        if case .expr(let expr) = first.item, let ifExpr = expr.as(IfExprSyntax.self), ifExpr.elseBody == nil {
+            guard let restStr = liftStatementsToLean(rest) else { return nil }
+            return liftIfToLean(ifExpr, fallback: restStr)
+        }
+        if case .stmt(let stmt) = first.item,
+            let exprStmt = stmt.as(ExpressionStmtSyntax.self),
+            let ifExpr = exprStmt.expression.as(IfExprSyntax.self),
+            ifExpr.elseBody == nil
+        {
+            guard let restStr = liftStatementsToLean(rest) else { return nil }
+            return liftIfToLean(ifExpr, fallback: restStr)
+        }
+        return nil
+    }
+
+    private static func liftIfToLean(_ ifExpr: IfExprSyntax, fallback: String?) -> String? {
         guard ifExpr.conditions.count == 1,
             case .expression(let cond) = ifExpr.conditions.first?.condition,
-            let thenStr = liftBodyToLean(ifExpr.body),
-            let elseBody = ifExpr.elseBody
+            let thenStr = liftBodyToLean(ifExpr.body)
         else { return nil }
         let condStr = renderLean(BitVecVCGen.foldOperators(cond), asProp: true)
         let elseStr: String? =
-            switch elseBody {
+            switch ifExpr.elseBody {
             case .codeBlock(let block): liftBodyToLean(block)
-            case .ifExpr(let nested): liftIfToLean(nested)
+            case .ifExpr(let nested): liftIfToLean(nested, fallback: fallback)
+            case nil: fallback
             }
         guard let elseStr else { return nil }
         return "if \(condStr) then \(thenStr) else \(elseStr)"
@@ -149,6 +169,10 @@ extension SpecLowering {
             }
             let l = renderLean(infix.leftOperand, asProp: false)
             let r = renderLean(infix.rightOperand, asProp: false)
+            if !asProp && ["<", "<=", ">", ">="].contains(op) {
+                let propOp = op == "<=" ? "≤" : (op == ">=" ? "≥" : op)
+                return "(decide (\(l) \(propOp) \(r)))"
+            }
             let leanOp: String =
                 switch op {
                 case "==": asProp ? "=" : "=="
@@ -166,6 +190,9 @@ extension SpecLowering {
                 default: op
                 }
             return "(\(l) \(leanOp) \(r))"
+        }
+        if asProp, expr.is(DeclReferenceExprSyntax.self) {
+            return "(\(expr.trimmedDescription) = true)"
         }
         return expr.trimmedDescription
     }
