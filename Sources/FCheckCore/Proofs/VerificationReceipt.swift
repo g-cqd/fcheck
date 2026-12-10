@@ -99,6 +99,25 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         self.tcbAssumptions = tcbAssumptions
     }
 
+    /// Computes the receipt status lattice rank (`0` = verified, `1` = tainted, `2` = failed),
+    /// ensuring errors can never be downgraded and syntax-only provers can never claim `verified`.
+    ///
+    /// @fc:proof realizes smt2:receiptStatusRank
+    /// @fc:spec ensures: result >= 0
+    /// @fc:spec ensures: result <= 2
+    /// @fc:spec ensures: implies(hasError, result == 2)
+    /// @fc:spec ensures: implies(!hasError && (hasWarning || hasSyntaxOnly), result == 1)
+    /// @fc:spec ensures: implies(!hasError && !hasWarning && !hasSyntaxOnly, result == 0)
+    static func receiptStatusRank(hasError: Bool, hasWarning: Bool, hasSyntaxOnly: Bool) -> Int {
+        if hasError {
+            return 2
+        }
+        if hasWarning || hasSyntaxOnly {
+            return 1
+        }
+        return 0
+    }
+
     /// Builds a receipt from citations, prover facts, findings, and prover execution modes.
     public static func make(
         annotations: [ProofAnnotation],
@@ -112,7 +131,11 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         let hasWarning = findings.contains { $0.severity == .warning }
         let hasSyntaxOnly = provers.contains { $0.mode == "syntax" }
         let status: Status =
-            if hasError { .failed } else if hasWarning || hasSyntaxOnly { .tainted } else { .verified }
+            switch receiptStatusRank(hasError: hasError, hasWarning: hasWarning, hasSyntaxOnly: hasSyntaxOnly) {
+            case 2: .failed
+            case 1: .tainted
+            default: .verified
+            }
 
         let prefix = rootPath.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         let relativize: (String) -> String = { path in

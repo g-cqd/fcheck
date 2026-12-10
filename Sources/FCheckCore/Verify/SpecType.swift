@@ -60,6 +60,38 @@ public indirect enum SpecType: Equatable, Hashable, Sendable {
         }
     }
 
+    /// Checks whether `bits` is a supported fixed-width Swift integer bit width (`8`, `16`, `32`, or `64`).
+    ///
+    /// @fc:proof realizes smt2:isSupportedBitWidth
+    /// @fc:spec ensures: implies(result, bits >= 8 && bits <= 64)
+    /// @fc:spec ensures: implies(result, bits == 8 || bits == 16 || bits == 32 || bits == 64)
+    public static func isSupportedBitWidth(_ bits: Int) -> Bool {
+        bits == 8 || bits == 16 || bits == 32 || bits == 64
+    }
+
+    /// Returns `true` whenever converting `(fromBits, fromSigned)` to `(toBits, toSigned)` can trap
+    /// and therefore requires a range obligation in `BitVecVCGen`.
+    ///
+    /// @fc:proof realizes smt2:needsNarrowingRangeCheck
+    /// @fc:spec requires: fromBits >= 8
+    /// @fc:spec requires: toBits >= 8
+    /// @fc:spec ensures: implies(toBits < fromBits, result)
+    /// @fc:spec ensures: implies(fromSigned != toSigned && toBits <= fromBits, result)
+    public static func needsNarrowingRangeCheck(
+        fromBits: Int,
+        toBits: Int,
+        fromSigned: Bool,
+        toSigned: Bool
+    ) -> Bool {
+        if toBits < fromBits {
+            return true
+        }
+        if fromSigned != toSigned {
+            return toBits == fromBits || fromSigned
+        }
+        return false
+    }
+
     public var isScalar: Bool {
         switch self {
         case .bool, .int, .void: true

@@ -7,7 +7,7 @@ extension BitVecVCGen.Builder {
         asReturn: Bool,
         depth: Int
     ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
-        guard depth <= Self.maxDepth else {
+        guard BitVecVCGen.canDescendDepth(depth: depth, maxDepth: Self.maxDepth + 1) else {
             throw .unsupported("nesting depth exceeded \(Self.maxDepth) in `\(functionName)`")
         }
         var current = states

@@ -79,6 +79,31 @@ public enum AemiFormalEngine {
         }
     }
 
+    /// Clamps requested worker concurrency into `1...64`.
+    ///
+    /// @fc:proof realizes smt2:effectiveWorkers
+    /// @fc:spec ensures: result >= 1
+    /// @fc:spec ensures: result <= 64
+    static func effectiveWorkers(requested: Int) -> Int {
+        if requested < 1 {
+            return 1
+        }
+        if requested > 64 {
+            return 64
+        }
+        return requested
+    }
+
+    /// Decides whether parallel Lean declaration checking should fan out across worker tasks.
+    ///
+    /// @fc:proof realizes smt2:shouldRunParallel
+    /// @fc:spec requires: workers >= 1
+    /// @fc:spec requires: declarationCount >= 0
+    /// @fc:spec ensures: implies(result, workers > 1 && declarationCount >= 64)
+    static func shouldRunParallel(workers: Int, declarationCount: Int) -> Bool {
+        workers > 1 && declarationCount >= 64
+    }
+
     /// Runs `AemiFormal/LeanKernel` in-process on a Lean 4 export (NDJSON v3.0/v3.1 or classic text).
     public static func checkLeanExport(
         bytes: [UInt8],
@@ -94,13 +119,14 @@ public enum AemiFormalEngine {
                 maxNodes: 25_000_000
             )
             let env = try LeanExportParser.parse(bytes: bytes, budget: &budget)
+            let clampedWorkers = effectiveWorkers(requested: workers)
             let report: LeanChecker.Report
-            if workers > 1 && env.declarationOrder.count >= 64 {
+            if shouldRunParallel(workers: clampedWorkers, declarationCount: env.declarationOrder.count) {
                 report = try await LeanChecker.checkAllParallel(
                     env: env,
                     budget: budget,
                     allowedAxioms: allowedAxioms,
-                    workers: workers
+                    workers: clampedWorkers
                 )
             } else {
                 var checker = LeanChecker(env: env, budget: budget)

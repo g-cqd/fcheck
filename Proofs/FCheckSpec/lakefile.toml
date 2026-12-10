@@ -1,0 +1,5 @@
+name = "FCheckSpec"
+defaultTargets = ["FCheckSpec"]
+
+[[lean_lib]]
+name = "FCheckSpec"

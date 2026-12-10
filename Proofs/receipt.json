@@ -1,0 +1,82 @@
+{
+  "allowedAxioms" : [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "citations" : [
+    {
+      "codeFingerprint" : "6420a385da0ae3d29d0555241974ad417b9779d9d6e4c4caed230246799db7a6",
+      "declaration" : "AemiFormalEngine.effectiveWorkers(requested:)",
+      "line" : 84,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:effectiveWorkers",
+      "role" : "realizes",
+      "statementFingerprint" : "dc3f63b70703b97e4bb97a25b04d4faed2c60dde0f13251e0a1f550d89ef27fd"
+    },
+    {
+      "codeFingerprint" : "5ccc4bfc4a4957e3704f59ee9d45889c8ec5af5ef1c88607c7db0d21c8e17979",
+      "declaration" : "AemiFormalEngine.shouldRunParallel(workers:declarationCount:)",
+      "line" : 99,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:shouldRunParallel",
+      "role" : "realizes",
+      "statementFingerprint" : "41e8c3358fe9c255fd109fb84978e2be658b6904df60eb22653af146c0dec148"
+    },
+    {
+      "codeFingerprint" : "42f2e05cefe8cb5bb234c2d101ee1fca0e6614d4ac074e541582981c226790ca",
+      "declaration" : "VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)",
+      "line" : 105,
+      "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
+      "reference" : "smt2:receiptStatusRank",
+      "role" : "realizes",
+      "statementFingerprint" : "08b9f006d2b6c89d507ef71718ef610662981105f840e743969fc9d6907ef8a8"
+    },
+    {
+      "codeFingerprint" : "f132f9fc3809f28d156209d426755ec0df9b24f580b25a6d7bf68557843f3d9c",
+      "declaration" : "BitVecVCGen.canDescendDepth(depth:maxDepth:)",
+      "line" : 9,
+      "path" : "Sources/FCheckCore/Verify/BitVecVCGen.swift",
+      "reference" : "smt2:canDescendDepth",
+      "role" : "realizes",
+      "statementFingerprint" : "ff8156252c1ee86e50280b723c018f54f308357156dc2ae8dd9e799a31948d27"
+    },
+    {
+      "codeFingerprint" : "daa3919d0404829b34fdc8a4502b206d24e27c5ea60cf5cc3c1ed28280abdaa5",
+      "declaration" : "SpecType.isSupportedBitWidth(_:)",
+      "line" : 65,
+      "path" : "Sources/FCheckCore/Verify/SpecType.swift",
+      "reference" : "smt2:isSupportedBitWidth",
+      "role" : "realizes",
+      "statementFingerprint" : "773f929718018f39605fb5731ca05e640d6e6dfd5c058c2de77a92a9058c27fd"
+    },
+    {
+      "codeFingerprint" : "8e05a2cd04e3af4b2693fdebd5af9be48683c49394a01f2f2d5c93c3d7810c73",
+      "declaration" : "SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)",
+      "line" : 75,
+      "path" : "Sources/FCheckCore/Verify/SpecType.swift",
+      "reference" : "smt2:needsNarrowingRangeCheck",
+      "role" : "realizes",
+      "statementFingerprint" : "6ce58dc22a85fd2a93c49924aa4f0326aa8f941d640458916ecd88be754e622c"
+    }
+  ],
+  "findings" : [],
+  "provers" : [
+    {
+      "mode" : "solver",
+      "prover" : "smt2",
+      "solverChecksPassed" : 6,
+      "statementsChecked" : 19,
+      "toolchain" : "z3"
+    }
+  ],
+  "schemaVersion" : 1,
+  "status" : "verified",
+  "tcbAssumptions" : [
+    "Swift compiler (swiftc) and target platform semantics",
+    "SwiftSyntax source parser and AST token fingerprinting",
+    "smt2 SMT solver (z3)"
+  ],
+  "tool" : "fcheck",
+  "version" : "0.7.9"
+}
