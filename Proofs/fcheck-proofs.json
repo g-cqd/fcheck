@@ -1,7 +1,7 @@
 {
   "proofs": {
     "smt2": {
-      "paths": ["Proofs/smt"],
+      "paths": ["smt"],
       "solver": "z3",
       "verify": true
     },

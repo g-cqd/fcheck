@@ -221,24 +221,25 @@ extension SpecLowering {
     }
 
     private static func mapOperator(_ op: String, dialect: Dialect, asProp: Bool) -> String {
-        switch (dialect, op) {
-        case (.lean, "=="): asProp ? "=" : "=="
-        case (.lean, "!="): asProp ? "≠" : "!="
-        case (.lean, "<="): "≤"
-        case (.lean, ">="): "≥"
-        case (.lean, "&+"): "+"
-        case (.lean, "&-"): "-"
-        case (.lean, "&*"): "*"
-        case (.lean, "&"): "&&&"
-        case (.lean, "|"): "|||"
-        case (.lean, "^"): "^^^"
-        case (.lean, "&<<"), (.lean, "<<"): "<<<"
-        case (.lean, "&>>"), (.lean, ">>"): ">>>"
-        case (.rocq, "=="): "="
-        case (.rocq, "!="): "<>"
-        case (.rocq, "&+"): "+"
-        case (.rocq, "&-"): "-"
-        case (.rocq, "&*"): "*"
+        switch op {
+        case "&+": return "+"
+        case "&-": return "-"
+        case "&*": return "*"
+        default: break
+        }
+        if dialect == .rocq {
+            return op == "==" ? "=" : (op == "!=" ? "<>" : op)
+        }
+        return switch op {
+        case "==": asProp ? "=" : "=="
+        case "!=": asProp ? "≠" : "!="
+        case "<=": "≤"
+        case ">=": "≥"
+        case "&": "&&&"
+        case "|": "|||"
+        case "^": "^^^"
+        case "&<<", "<<": "<<<"
+        case "&>>", ">>": ">>>"
         default: op
         }
     }

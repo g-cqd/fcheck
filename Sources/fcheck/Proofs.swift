@@ -265,13 +265,17 @@ struct Proofs: AsyncParsableCommand {
                 lock: lock
             ) + extraFindings
         if let receiptPath = receipt {
+            let cwd = FileManager.default.currentDirectoryPath
+            let basePrefix = base.hasSuffix("/") ? base : base + "/"
+            let receiptRoot =
+                annotations.allSatisfy({ $0.path.hasPrefix(basePrefix) }) ? base : cwd
             let receiptValue = VerificationReceipt.make(
                 annotations: annotations,
                 configuration: proofs,
                 facts: facts,
                 provers: proverSummaries,
                 findings: findings,
-                rootPath: base
+                rootPath: receiptRoot
             )
             writeJSON(receiptValue, to: receiptPath, label: "receipt")
             note("fcheck: wrote verification receipt (\(receiptValue.status.rawValue)) to \(receiptPath)")
