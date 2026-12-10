@@ -1,0 +1,372 @@
+internal import SwiftSyntax
+
+extension BitVecVCGen.Builder {
+    mutating func execBlock(
+        _ items: CodeBlockItemListSyntax,
+        states: [BitVecVCGen.ExecState],
+        asReturn: Bool,
+        depth: Int
+    ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
+        guard depth <= Self.maxDepth else {
+            throw .unsupported("nesting depth exceeded \(Self.maxDepth) in `\(functionName)`")
+        }
+        var current = states
+        var finished: [BitVecVCGen.ExecState] = []
+        let list = Array(items)
+        for (index, item) in list.enumerated() {
+            if current.count + finished.count > Self.maxPaths {
+                throw .unsupported("path explosion in `\(functionName)` (> \(Self.maxPaths) paths)")
+            }
+            let isLast = index == list.count - 1
+            var next: [BitVecVCGen.ExecState] = []
+            for state in current {
+                if state.returned != nil {
+                    finished.append(state)
+                    continue
+                }
+                let stepped = try execItem(item, state: state, isLast: isLast && asReturn, depth: depth + 1)
+                for s in stepped {
+                    if s.returned != nil { finished.append(s) } else { next.append(s) }
+                }
+            }
+            current = next
+        }
+        return finished + current
+    }
+
+    private mutating func execItem(
+        _ item: CodeBlockItemSyntax,
+        state: BitVecVCGen.ExecState,
+        isLast: Bool,
+        depth: Int
+    ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
+        switch item.item {
+        case .decl(let decl):
+            guard let varDecl = decl.as(VariableDeclSyntax.self) else {
+                throw .unsupported("unsupported declaration `\(decl.trimmedDescription)` in `\(functionName)`")
+            }
+            var updated = state
+            for binding in varDecl.bindings {
+                guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
+                    let initializer = binding.initializer
+                else {
+                    throw .unsupported("unsupported variable binding `\(binding.trimmedDescription)`")
+                }
+                let hintType = binding.typeAnnotation.flatMap { SpecType.parse($0.type.trimmedDescription) }
+                let val = try lowerExpr(
+                    BitVecVCGen.foldOperators(initializer.value),
+                    env: updated.env,
+                    pathCond: updated.pathCond,
+                    checkTraps: !mayTrap,
+                    expectedType: hintType,
+                    depth: depth + 1
+                )
+                updated.env[pattern.identifier.text] = val
+            }
+            return [updated]
+
+        case .stmt(let stmt):
+            return try execStmt(stmt, state: state, depth: depth + 1)
+
+        case .expr(let rawExpr):
+            let expr = BitVecVCGen.foldOperators(rawExpr)
+            if let macroExpr = expr.as(MacroExpansionExprSyntax.self) {
+                return try execMacroExpr(macroExpr, state: state, depth: depth + 1)
+            }
+            if let call = expr.as(FunctionCallExprSyntax.self),
+                let handled = try execBuiltinAssert(call, state: state, depth: depth + 1)
+            {
+                return [handled]
+            }
+            if let ifExpr = expr.as(IfExprSyntax.self) {
+                return try execIf(ifExpr, state: state, asReturn: isLast && returnType != .void, depth: depth + 1)
+            }
+            if let infix = expr.as(InfixOperatorExprSyntax.self),
+                let assigned = try execInfixAssignment(infix, state: state, depth: depth + 1)
+            {
+                return [assigned]
+            }
+            if let seq = expr.as(SequenceExprSyntax.self),
+                let assigned = try execSequenceAssignment(seq, state: state, depth: depth + 1)
+            {
+                return [assigned]
+            }
+            if isLast && returnType != .void {
+                let value = try lowerExpr(
+                    expr,
+                    env: state.env,
+                    pathCond: state.pathCond,
+                    checkTraps: !mayTrap,
+                    expectedType: returnType,
+                    depth: depth + 1
+                )
+                guard value.type == returnType else {
+                    throw .unsupported("implicit return expression type mismatch in `\(functionName)`")
+                }
+                var done = state
+                done.returned = value
+                return [done]
+            }
+            throw .unsupported("unsupported statement expression `\(expr.trimmedDescription)` in `\(functionName)`")
+        }
+    }
+
+    private mutating func execBuiltinAssert(
+        _ call: FunctionCallExprSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> BitVecVCGen.ExecState? {
+        let callee = call.calledExpression.trimmedDescription
+        guard callee == "precondition" || callee == "assert" else { return nil }
+        guard let first = call.arguments.first?.expression else {
+            throw .unsupported("`\(callee)` missing condition")
+        }
+        let cond = try lowerExpr(
+            BitVecVCGen.foldOperators(first),
+            env: state.env,
+            pathCond: state.pathCond,
+            checkTraps: !mayTrap,
+            expectedType: .bool,
+            depth: depth + 1
+        )
+        guard cond.type == .bool else { throw .unsupported("`\(callee)` condition must be Bool") }
+        if !mayTrap {
+            checks.append(
+                .init(
+                    kind: .trapFreedom,
+                    description: "`\(callee)(\(first.trimmedDescription))` never traps",
+                    pathCond: state.pathCond,
+                    condition: cond.smt
+                )
+            )
+        }
+        var next = state
+        next.pathCond = BitVecVCGen.smtAnd([state.pathCond, cond.smt])
+        return next
+    }
+
+    private mutating func execMacroExpr(
+        _ macro: MacroExpansionExprSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
+        switch macro.macroName.text {
+        case "proofAssert":
+            guard let first = macro.arguments.first?.expression else {
+                throw .unsupported("`#proofAssert` requires a condition")
+            }
+            let cond = try lowerExpr(
+                BitVecVCGen.foldOperators(first),
+                env: state.env,
+                pathCond: state.pathCond,
+                checkTraps: false,
+                expectedType: .bool,
+                depth: depth + 1
+            )
+            guard cond.type == .bool else { throw .unsupported("`#proofAssert` condition must be Bool") }
+            checks.append(
+                .init(
+                    kind: .proofAssert,
+                    description: "`#proofAssert(\(first.trimmedDescription))` holds",
+                    pathCond: state.pathCond,
+                    condition: cond.smt
+                )
+            )
+            var next = state
+            next.pathCond = BitVecVCGen.smtAnd([state.pathCond, cond.smt])
+            return [next]
+        case "loopInvariant":
+            return [state]
+        default:
+            throw .unsupported("unsupported macro `#\(macro.macroName.text)` in `\(functionName)`")
+        }
+    }
+
+    private mutating func execStmt(
+        _ stmt: StmtSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
+        if let ret = stmt.as(ReturnStmtSyntax.self) {
+            var done = state
+            if let expr = ret.expression {
+                let value = try lowerExpr(
+                    BitVecVCGen.foldOperators(expr),
+                    env: state.env,
+                    pathCond: state.pathCond,
+                    checkTraps: !mayTrap,
+                    expectedType: returnType,
+                    depth: depth + 1
+                )
+                guard value.type == returnType else {
+                    throw .unsupported("return expression type mismatch in `\(functionName)`")
+                }
+                done.returned = value
+            } else {
+                guard returnType == .void else {
+                    throw .unsupported("empty `return` in non-Void function `\(functionName)`")
+                }
+                done.returned = .init(smt: "true", type: .void)
+            }
+            return [done]
+        }
+        if let guardStmt = stmt.as(GuardStmtSyntax.self) {
+            let cond = try lowerConditions(guardStmt.conditions, env: state.env, pathCond: state.pathCond, depth: depth)
+            var passState = state
+            passState.pathCond = BitVecVCGen.smtAnd([state.pathCond, cond])
+            var failState = state
+            failState.pathCond = BitVecVCGen.smtAnd([state.pathCond, "(not \(cond))"])
+            let elseResults = try execBlock(
+                guardStmt.body.statements,
+                states: [failState],
+                asReturn: false,
+                depth: depth + 1
+            )
+            for res in elseResults where res.returned == nil {
+                throw .unsupported("`guard` else branch must exit via `return` in `\(functionName)`")
+            }
+            return elseResults + [passState]
+        }
+        if let whileStmt = stmt.as(WhileStmtSyntax.self) {
+            return try execWhile(whileStmt, state: state, depth: depth + 1)
+        }
+        if let exprStmt = stmt.as(ExpressionStmtSyntax.self), let ifExpr = exprStmt.expression.as(IfExprSyntax.self) {
+            return try execIf(ifExpr, state: state, asReturn: false, depth: depth + 1)
+        }
+        throw .unsupported("unsupported statement `\(stmt.trimmedDescription)` in `\(functionName)`")
+    }
+
+    private mutating func execIf(
+        _ ifExpr: IfExprSyntax,
+        state: BitVecVCGen.ExecState,
+        asReturn: Bool,
+        depth: Int
+    ) throws(VCGenError) -> [BitVecVCGen.ExecState] {
+        let cond = try lowerConditions(ifExpr.conditions, env: state.env, pathCond: state.pathCond, depth: depth)
+        var thenState = state
+        thenState.pathCond = BitVecVCGen.smtAnd([state.pathCond, cond])
+        let thenResults = try execBlock(
+            ifExpr.body.statements,
+            states: [thenState],
+            asReturn: asReturn,
+            depth: depth + 1
+        )
+
+        var elseState = state
+        elseState.pathCond = BitVecVCGen.smtAnd([state.pathCond, "(not \(cond))"])
+        let elseResults: [BitVecVCGen.ExecState]
+        switch ifExpr.elseBody {
+        case .codeBlock(let block):
+            elseResults = try execBlock(block.statements, states: [elseState], asReturn: asReturn, depth: depth + 1)
+        case .ifExpr(let nested):
+            elseResults = try execIf(nested, state: elseState, asReturn: asReturn, depth: depth + 1)
+        case nil:
+            elseResults = [elseState]
+        }
+        return thenResults + elseResults
+    }
+
+    mutating func lowerConditions(
+        _ conditions: ConditionElementListSyntax,
+        env: [String: BitVecVCGen.TypedTerm],
+        pathCond: String,
+        depth: Int
+    ) throws(VCGenError) -> String {
+        var parts: [String] = []
+        for element in conditions {
+            guard case .expression(let expr) = element.condition else {
+                throw .unsupported("unsupported condition `\(element.trimmedDescription)` in `\(functionName)`")
+            }
+            let term = try lowerExpr(
+                BitVecVCGen.foldOperators(expr),
+                env: env,
+                pathCond: pathCond,
+                checkTraps: !mayTrap,
+                expectedType: .bool,
+                depth: depth + 1
+            )
+            guard term.type == .bool else {
+                throw .unsupported("branch condition `\(expr.trimmedDescription)` must have type Bool")
+            }
+            parts.append(term.smt)
+        }
+        return BitVecVCGen.smtAnd(parts)
+    }
+
+    private mutating func execSequenceAssignment(
+        _ seq: SequenceExprSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> BitVecVCGen.ExecState? {
+        let elements = Array(seq.elements)
+        guard elements.count >= 3, let target = elements[0].as(DeclReferenceExprSyntax.self)?.baseName.text else {
+            return nil
+        }
+        let opText: String
+        if elements[1].is(AssignmentExprSyntax.self) {
+            opText = "="
+        } else if let bin = elements[1].as(BinaryOperatorExprSyntax.self) {
+            opText = bin.operator.text
+        } else {
+            return nil
+        }
+        let rhsExpr: ExprSyntax =
+            elements.count == 3
+            ? elements[2]
+            : BitVecVCGen.foldOperators(ExprSyntax(SequenceExprSyntax(elements: ExprListSyntax(elements.dropFirst(2)))))
+        return try applyAssignment(target: target, op: opText, rhs: rhsExpr, state: state, depth: depth + 1)
+    }
+
+    private mutating func execInfixAssignment(
+        _ infix: InfixOperatorExprSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> BitVecVCGen.ExecState? {
+        guard let target = infix.leftOperand.as(DeclReferenceExprSyntax.self)?.baseName.text else { return nil }
+        return try applyAssignment(
+            target: target,
+            op: infix.operator.trimmedDescription,
+            rhs: infix.rightOperand,
+            state: state,
+            depth: depth + 1
+        )
+    }
+
+    private mutating func applyAssignment(
+        target: String,
+        op: String,
+        rhs: ExprSyntax,
+        state: BitVecVCGen.ExecState,
+        depth: Int
+    ) throws(VCGenError) -> BitVecVCGen.ExecState? {
+        let compoundOps: Set<String> = [
+            "+=", "-=", "*=", "/=", "%=", "&+=", "&-=", "&*=", "&=", "|=", "^=", "<<=", ">>=", "&<<=", "&>>=",
+        ]
+        guard op == "=" || compoundOps.contains(op) else { return nil }
+        guard let existing = state.env[target] else {
+            throw .unsupported("assignment to unknown variable `\(target)` in `\(functionName)`")
+        }
+        let rhsVal = try lowerExpr(
+            BitVecVCGen.foldOperators(rhs),
+            env: state.env,
+            pathCond: state.pathCond,
+            checkTraps: !mayTrap,
+            expectedType: existing.type,
+            depth: depth + 1
+        )
+        var updated = state
+        if op == "=" {
+            guard rhsVal.type == existing.type else { throw .unsupported("assignment type mismatch for `\(target)`") }
+            updated.env[target] = rhsVal
+            return updated
+        }
+        updated.env[target] = try applyBinary(
+            op: String(op.dropLast()),
+            lhs: existing,
+            rhs: rhsVal,
+            pathCond: state.pathCond,
+            checkTraps: !mayTrap
+        )
+        return updated
+    }
+}

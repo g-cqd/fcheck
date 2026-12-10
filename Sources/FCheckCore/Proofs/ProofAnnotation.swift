@@ -173,20 +173,149 @@ public struct ProofAnnotationScan: Sendable {
             }
         }
 
-        override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
-            // The comments before a declaration's first token are attached to it; any other token's are not.
-            if let parent = token.parent, let declaration = Self.declaration(of: parent),
-                declaration.firstToken(viewMode: .sourceAccurate) == token
-            {
-                collect(
-                    token,
-                    declaration: name(of: declaration),
-                    codeFingerprint: ProofFingerprint.declaration(declaration)
-                )
-            } else {
-                collect(token, declaration: nil, codeFingerprint: nil)
+        /// Parses a `@Proof(.role, .prover("name"), note: "...")` attribute attached to `declaration`.
+        func collectProofAttributes(
+            on declaration: DeclSyntax,
+            declarationName: String,
+            codeFingerprint: String
+        ) {
+            guard let attributed = declaration.asProtocol((any WithAttributesSyntax).self) else { return }
+            for element in attributed.attributes {
+                guard case .attribute(let attr) = element,
+                    ProofFingerprint.isProofAttribute(attr)
+                else { continue }
+                let location = converter.location(for: attr.positionAfterSkippingLeadingTrivia)
+                switch Self.parseProofAttribute(attr) {
+                case .annotation(let role, let prover, let name, let note):
+                    annotations.append(
+                        ProofAnnotation(
+                            role: role,
+                            prover: prover,
+                            name: name,
+                            note: note,
+                            path: path,
+                            line: location.line,
+                            column: location.column,
+                            declaration: declarationName,
+                            codeFingerprint: codeFingerprint
+                        )
+                    )
+                case .malformed(let message):
+                    problems.append((location.line, location.column, message))
+                }
             }
+        }
+
+        static func parseProofAttribute(_ attr: AttributeSyntax) -> ProofAnnotation.Parsed {
+            guard case .argumentList(let argList) = attr.arguments else {
+                return .malformed("`@Proof` requires a role and a proof reference")
+            }
+            let args = Array(argList)
+            guard args.count >= 2 else {
+                return .malformed("`@Proof` requires a role and a proof reference")
+            }
+            // Role: `.realizes` or `ProofRole.realizes`
+            let rawRole = args[0].expression.trimmedDescription
+            let roleName = rawRole.split(separator: ".").last.map(String.init) ?? rawRole
+            guard let role = ProofAnnotation.Role(rawValue: roleName) else {
+                let roles = ProofAnnotation.Role.allCases.map(\.rawValue).joined(separator: ", ")
+                return .malformed("unknown `@Proof` role `\(rawRole)`; the roles are \(roles)")
+            }
+            // Reference: `.lean("Name")`, `ProofRef.rocq("Name")`, or `ProofRef(prover: .lean, name: "Name")`
+            guard let ref = parseProofRef(args[1].expression) else {
+                return .malformed(
+                    "expected `@Proof` reference like `.lean(\"Module.thm\")`, found `\(args[1].expression.trimmedDescription)`"
+                )
+            }
+            var note: String?
+            if args.count >= 3 {
+                let noteArg = args[2]
+                if let literal = noteArg.expression.as(StringLiteralExprSyntax.self) {
+                    note = staticLiteralText(literal)
+                }
+            }
+            return .annotation(role: role, prover: ref.prover, name: ref.name, note: note)
+        }
+
+        private static func parseProofRef(_ expr: ExprSyntax) -> (prover: String, name: String)? {
+            guard let call = expr.as(FunctionCallExprSyntax.self) else { return nil }
+            let callArgs = Array(call.arguments)
+            // Form 1: `.lean("Name")` or `ProofRef.lean("Name")`
+            if callArgs.count == 1,
+                let literal = callArgs[0].expression.as(StringLiteralExprSyntax.self),
+                let name = staticLiteralText(literal),
+                !name.isEmpty, !name.contains(where: \.isWhitespace)
+            {
+                let callee = call.calledExpression.trimmedDescription
+                if let prover = callee.split(separator: ".").last.map(String.init), !prover.isEmpty {
+                    return (prover, name)
+                }
+            }
+            // Form 2: `ProofRef(prover: .lean, name: "Name")`
+            if callArgs.count == 2,
+                callArgs[0].label?.text == "prover",
+                callArgs[1].label?.text == "name",
+                let literal = callArgs[1].expression.as(StringLiteralExprSyntax.self),
+                let name = staticLiteralText(literal),
+                !name.isEmpty, !name.contains(where: \.isWhitespace)
+            {
+                let rawProver = callArgs[0].expression.trimmedDescription
+                if let prover = rawProver.split(separator: ".").last.map(String.init), !prover.isEmpty {
+                    return (prover, name)
+                }
+            }
+            return nil
+        }
+
+        private static func staticLiteralText(_ literal: StringLiteralExprSyntax) -> String? {
+            var text = ""
+            for segment in literal.segments {
+                guard case .stringSegment(let part) = segment else { return nil }
+                text += part.content.text
+            }
+            return text
+        }
+
+        override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+            // Comments before a declaration's first token, between its attributes/modifiers, or directly
+            // before its introducer keyword attach to the declaration; comments elsewhere do not.
+            if let parent = token.parent, let declaration = Self.declaration(of: parent) {
+                let isFirst = declaration.firstToken(viewMode: .sourceAccurate) == token
+                if isFirst || Self.isDeclarationHeaderToken(token, of: declaration) {
+                    let declName = name(of: declaration)
+                    let fingerprint = ProofFingerprint.declaration(declaration)
+                    collect(token, declaration: declName, codeFingerprint: fingerprint)
+                    if isFirst {
+                        collectProofAttributes(
+                            on: declaration,
+                            declarationName: declName,
+                            codeFingerprint: fingerprint
+                        )
+                    }
+                    return .visitChildren
+                }
+            }
+            collect(token, declaration: nil, codeFingerprint: nil)
             return .visitChildren
+        }
+
+        private static func isDeclarationHeaderToken(_ token: TokenSyntax, of declaration: DeclSyntax) -> Bool {
+            if let fn = declaration.as(FunctionDeclSyntax.self), token == fn.funcKeyword { return true }
+            if let initializer = declaration.as(InitializerDeclSyntax.self), token == initializer.initKeyword {
+                return true
+            }
+            if let variable = declaration.as(VariableDeclSyntax.self), token == variable.bindingSpecifier {
+                return true
+            }
+            if let s = declaration.as(StructDeclSyntax.self), token == s.structKeyword { return true }
+            if let c = declaration.as(ClassDeclSyntax.self), token == c.classKeyword { return true }
+            if let e = declaration.as(EnumDeclSyntax.self), token == e.enumKeyword { return true }
+            if let a = declaration.as(ActorDeclSyntax.self), token == a.actorKeyword { return true }
+            if let p = declaration.as(ProtocolDeclSyntax.self), token == p.protocolKeyword { return true }
+            if let x = declaration.as(ExtensionDeclSyntax.self), token == x.extensionKeyword { return true }
+            if let attr = token.parent?.as(AttributeSyntax.self), attr.atSign == token { return true }
+            if let mod = token.parent?.as(DeclModifierSyntax.self), mod.name == token { return true }
+            return false
         }
 
         override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { push(node.name.text) }

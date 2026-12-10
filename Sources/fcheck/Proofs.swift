@@ -51,6 +51,12 @@ struct Proofs: AsyncParsableCommand {
     @Flag(help: "Do not run `lake build` first: the Lean project is already built.")
     var noBuild = false
 
+    @Flag(help: "Run the configured SMT solver (default: z3) on cited .smt2 specifications.")
+    var verifySmt = false
+
+    @Option(help: ArgumentHelp("Write an auditable JSON verification receipt to this file.", valueName: "file"))
+    var receipt: String?
+
     @Flag(help: "Nothing on stderr but errors.") var quiet = false
 
     func validate() throws {
@@ -93,16 +99,110 @@ struct Proofs: AsyncParsableCommand {
 
         // What the provers say about the names cited.
         var facts: [String: ProofFacts] = [:]
+        var proverSummaries: [VerificationReceipt.ProverSummary] = []
+        var extraFindings: [ProofFinding] = []
         if let lean = proofs.lean {
             let names = Set(annotations.filter { $0.prover == "lean" }.map(\.name))
                 .union(proofs.require.filter { $0.hasPrefix("lean:") }.map { String($0.dropFirst(5)) })
-            facts["lean"] = try await leanFacts(lean, names: names.sorted(), base: base)
+            let (leanFactMap, toolchain) = try await leanFacts(lean, names: names.sorted(), base: base)
+            facts["lean"] = leanFactMap
+            proverSummaries.append(
+                .init(
+                    prover: "lean",
+                    mode: "kernel",
+                    toolchain: toolchain,
+                    statementsChecked: leanFactMap.declarations.count
+                )
+            )
+        }
+        if let rocq = proofs.rocq {
+            let rocqFactMap = Self.rocqFacts(rocq, base: base)
+            facts["rocq"] = rocqFactMap
+            proverSummaries.append(
+                .init(
+                    prover: "rocq",
+                    mode: "syntax",
+                    statementsChecked: rocqFactMap.declarations.count
+                )
+            )
         }
         if let tla = proofs.tla {
-            facts["tla"] = Self.tlaFacts(tla, base: base)
+            let tlaFactMap = Self.tlaFacts(tla, base: base)
+            facts["tla"] = tlaFactMap
+            proverSummaries.append(
+                .init(
+                    prover: "tla",
+                    mode: "syntax",
+                    statementsChecked: tlaFactMap.declarations.count
+                )
+            )
         }
         if let smt2 = proofs.smt2 {
-            facts["smt2"] = Self.smt2Facts(smt2, base: base)
+            let smtFiles = Self.readProofFiles(
+                paths: smt2.paths,
+                extensions: [".smt2"],
+                base: base,
+                key: "proofs.smt2.paths"
+            )
+            let modules = smtFiles.map {
+                (URL(fileURLWithPath: $0.file).lastPathComponent.replacing(".smt2", with: ""), $0.text)
+            }
+            let smtFactMap = SMT2Names.facts(modules: modules)
+            facts["smt2"] = smtFactMap
+
+            let shouldRunSolver = verifySmt || (smt2.verify == true)
+            if shouldRunSolver {
+                let solverName = smt2.solver ?? "z3"
+                guard !solverName.contains("/"), !solverName.isEmpty else {
+                    fail(
+                        "proofs.smt2.solver is a command name (looked up on PATH), not a path: \(solverName)",
+                        status: .badConfiguration
+                    )
+                }
+                let citedStems = Set(
+                    annotations.filter { $0.prover == "smt2" }.map {
+                        String($0.name.split(separator: "!", maxSplits: 1).first ?? Substring($0.name))
+                    }
+                )
+                var passedCount = 0
+                for (file, text) in smtFiles {
+                    let stem = URL(fileURLWithPath: file).lastPathComponent.replacing(".smt2", with: "")
+                    guard citedStems.isEmpty || citedStems.contains(stem) else { continue }
+                    let header = SMT2SpecHeader.parse(text)
+                    let result = try await runSMTSolver(solverName, file: file, timeout: smt2.timeout)
+                    switch SMT2Verdict.evaluate(output: result.output, exitStatus: result.status, header: header) {
+                    case .passed:
+                        passedCount += 1
+                    case .failed(let reason):
+                        extraFindings.append(
+                            ProofFinding(
+                                rule: .proofSolverFailed,
+                                message: "smt2:\(stem) failed \(solverName) verification: \(reason)",
+                                path: file,
+                                line: 1,
+                                column: 1
+                            )
+                        )
+                    }
+                }
+                proverSummaries.append(
+                    .init(
+                        prover: "smt2",
+                        mode: "solver",
+                        toolchain: solverName,
+                        statementsChecked: smtFactMap.declarations.count,
+                        solverChecksPassed: passedCount
+                    )
+                )
+            } else {
+                proverSummaries.append(
+                    .init(
+                        prover: "smt2",
+                        mode: "syntax",
+                        statementsChecked: smtFactMap.declarations.count
+                    )
+                )
+            }
         }
 
         let lockPath = base + "/" + ProofLock.fileName
@@ -124,13 +224,32 @@ struct Proofs: AsyncParsableCommand {
         let lock = (try? Data(contentsOf: URL(fileURLWithPath: lockPath))).flatMap {
             try? AemiJSON.JSONDecoder().decode(ProofLock.self, from: [UInt8]($0))
         }
-        let findings = ProofCheck.findings(
-            annotations: annotations,
-            problems: problems,
-            configuration: proofs,
-            facts: facts,
-            lock: lock
-        )
+        let findings =
+            ProofCheck.findings(
+                annotations: annotations,
+                problems: problems,
+                configuration: proofs,
+                facts: facts,
+                lock: lock
+            ) + extraFindings
+        if let receiptPath = receipt {
+            let receiptValue = VerificationReceipt.make(
+                annotations: annotations,
+                configuration: proofs,
+                facts: facts,
+                provers: proverSummaries,
+                findings: findings
+            )
+            var encoder = AemiJSON.JSONEncoder()
+            encoder.prettyPrinted = true
+            encoder.options.keyOrder = .sorted
+            do {
+                try encoder.encode(receiptValue).write(to: URL(fileURLWithPath: receiptPath), options: .atomic)
+            } catch {
+                fail("cannot write receipt \(receiptPath): \(error)", status: .outputFailure)
+            }
+            note("fcheck: wrote verification receipt (\(receiptValue.status.rawValue)) to \(receiptPath)")
+        }
         report(findings, annotations: annotations)
         let failing = findings.contains { $0.severity == .error || (strict && $0.severity == .warning) }
         if failing { throw ExitCode(ExitStatus.findings.rawValue) }
@@ -141,8 +260,12 @@ struct Proofs: AsyncParsableCommand {
     /// The project must pin an exact Lean release in `lean-toolchain`: a proof checked by whichever Lean a channel
     /// resolves to today is not the one checked tomorrow. Each `lake` run has a deadline and a scrubbed environment
     /// (``ProofConfiguration/Lean/timeoutSeconds``, ``ProofConfiguration/Lean/environment``).
-    private func leanFacts(_ lean: ProofConfiguration.Lean, names: [String], base: String) async throws -> ProofFacts {
-        guard !names.isEmpty else { return ProofFacts() }
+    private func leanFacts(
+        _ lean: ProofConfiguration.Lean,
+        names: [String],
+        base: String
+    ) async throws -> (ProofFacts, String?) {
+        guard !names.isEmpty else { return (ProofFacts(), nil) }
         // `.fcheck.json` is the project's, so a pull request's: what it names stays inside the project, and `lake` is
         // a command looked up on the scrubbed PATH, never a file the checkout provides.
         let project = Self.confined(lean.project, base: base, key: "proofs.lean.project")
@@ -152,7 +275,7 @@ struct Proofs: AsyncParsableCommand {
         guard let toolchain else {
             fail("no \(toolchainPath): pin the Lean release the proofs are checked with", status: .badConfiguration)
         }
-        guard ProofConfiguration.Lean.pinnedRelease(toolchain: toolchain) != nil else {
+        guard let pinned = ProofConfiguration.Lean.pinnedRelease(toolchain: toolchain) else {
             fail(
                 "\(toolchainPath) names no exact Lean release (a channel such as stable or nightly moves): "
                     + "pin one, as leanprover/lean4:v4.21.0",
@@ -187,7 +310,49 @@ struct Proofs: AsyncParsableCommand {
         if !run.output.contains("FCHECK\t") {
             fail("Lean could not run the report in \(project):\n\(run.errors)\(run.output)", status: .internalFailure)
         }
-        return facts
+        return (facts, pinned)
+    }
+
+    private static func rocqFacts(_ rocq: ProofConfiguration.Rocq, base: String) -> ProofFacts {
+        let modules = readProofFiles(
+            paths: rocq.paths,
+            extensions: [".v"],
+            base: base,
+            key: "proofs.rocq.paths"
+        ).map { (URL(fileURLWithPath: $0.file).lastPathComponent.replacing(".v", with: ""), $0.text) }
+        return RocqNames.facts(modules: modules)
+    }
+
+    private func runSMTSolver(
+        _ solver: String,
+        file: String,
+        timeout: Duration
+    ) async throws -> (status: Int32, output: String) {
+        let seconds = max(1, Int(timeout.components.seconds))
+        let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", file] : [file]
+        let environment = BoundedProcess.environment(
+            .scrubbedAdding([]),
+            source: ProcessInfo.processInfo.environment
+        )
+        do {
+            let result = try await BoundedProcess.run(
+                "/usr/bin/env",
+                [solver] + args,
+                directory: FileManager.default.currentDirectoryPath,
+                environment: environment,
+                timeout: timeout,
+                outputLimit: Self.outputLimit
+            )
+            let combined =
+                result.standardOutputText.isEmpty ? result.standardErrorText : result.standardOutputText
+            return (result.exitStatus, combined)
+        } catch .timedOut(_, let after) {
+            return (124, "timed out after \(after)")
+        } catch .cancelled {
+            throw CancellationError()
+        } catch {
+            fail("cannot run SMT solver `\(solver)`: \(error)", status: .internalFailure)
+        }
     }
 
     /// `path` from the configuration, absolute, provided it stays inside `base` once links are resolved; the run
@@ -218,16 +383,6 @@ struct Proofs: AsyncParsableCommand {
             }
         }
         return TLANames.facts(modules: modules, configurations: configurations)
-    }
-
-    private static func smt2Facts(_ smt2: ProofConfiguration.SMT2, base: String) -> ProofFacts {
-        let modules = readProofFiles(
-            paths: smt2.paths,
-            extensions: [".smt2"],
-            base: base,
-            key: "proofs.smt2.paths"
-        ).map { (URL(fileURLWithPath: $0.file).lastPathComponent.replacing(".smt2", with: ""), $0.text) }
-        return SMT2Names.facts(modules: modules)
     }
 
     private static func readProofFiles(

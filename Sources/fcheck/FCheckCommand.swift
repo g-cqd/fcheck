@@ -26,8 +26,8 @@ struct FCheckCommand: AsyncParsableCommand {
             "Models Swift code and checks it: UML class and state diagrams, TLA+ for TLC, reentrancy checks, and proof citations.",
         version: ToolInfo.version,
         subcommands: [
-            Classes.self, States.self, TLA.self, Check.self, Facts.self, Proofs.self, Rules.self, Explain.self,
-            MovedAnalyze.self,
+            Classes.self, States.self, TLA.self, Check.self, Facts.self, Proofs.self, Verify.self, Rules.self,
+            Explain.self, MovedAnalyze.self,
         ]
     )
 }

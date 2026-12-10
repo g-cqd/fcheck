@@ -107,50 +107,116 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
         }
     }
 
+    public struct Rocq: Codable, Sendable, Equatable {
+        /// Directories or `.v` files, relative to the configuration file.
+        public var paths: [String]
+        /// Optional `rocq` / `coqtop` command name on `PATH` (reserved for live checking).
+        public var command: String?
+        /// Timeout in seconds for external Rocq execution (default 1800).
+        public var timeoutSeconds: Int?
+
+        public var timeout: Duration { .seconds(max(1, timeoutSeconds ?? 1800)) }
+
+        public init(paths: [String], command: String? = nil, timeoutSeconds: Int? = nil) {
+            self.paths = paths
+            self.command = command
+            self.timeoutSeconds = timeoutSeconds
+        }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable { case paths, command, timeoutSeconds }
+
+        private struct Fields: Decodable {
+            var paths: [String]
+            var command: String?
+            var timeoutSeconds: Int?
+        }
+
+        public init(from decoder: any Decoder) throws {
+            try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.rocq")
+            let fields = try Fields(from: decoder)
+            self.init(paths: fields.paths, command: fields.command, timeoutSeconds: fields.timeoutSeconds)
+        }
+    }
+
     public struct SMT2: Codable, Sendable, Equatable {
         /// Directories or `.smt2` files, relative to the configuration file.
         public var paths: [String]
+        /// Optional SMT solver command name on `PATH` (e.g. `z3`, `cvc5`).
+        public var solver: String?
+        /// Whether `fcheck proofs` executes the SMT solver on every cited `.smt2` file (default false).
+        public var verify: Bool?
+        /// Per-file solver timeout in seconds (default 60).
+        public var timeoutSeconds: Int?
 
-        public init(paths: [String]) { self.paths = paths }
+        public var timeout: Duration { .seconds(max(1, timeoutSeconds ?? 60)) }
 
-        private enum CodingKeys: String, CodingKey, CaseIterable { case paths }
+        public init(
+            paths: [String],
+            solver: String? = nil,
+            verify: Bool? = nil,
+            timeoutSeconds: Int? = nil
+        ) {
+            self.paths = paths
+            self.solver = solver
+            self.verify = verify
+            self.timeoutSeconds = timeoutSeconds
+        }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable { case paths, solver, verify, timeoutSeconds }
+
+        private struct Fields: Decodable {
+            var paths: [String]
+            var solver: String?
+            var verify: Bool?
+            var timeoutSeconds: Int?
+        }
 
         public init(from decoder: any Decoder) throws {
             try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.smt2")
-            paths = try decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .paths)
+            let fields = try Fields(from: decoder)
+            self.init(
+                paths: fields.paths,
+                solver: fields.solver,
+                verify: fields.verify,
+                timeoutSeconds: fields.timeoutSeconds
+            )
         }
     }
 
     public var lean: Lean?
+    public var rocq: Rocq?
     public var tla: TLA?
     public var smt2: SMT2?
     /// `prover:name` statements that some code must cite: the headline theorems.
     public var require: [String]
-    /// The axioms a cited Lean statement may rest on; Lean's standard three by default. `sorryAx` is never allowed.
+    /// The axioms a cited Lean or Rocq statement may rest on; Lean's standard three by default. `sorryAx` and `Admitted` are never allowed.
     public var axioms: [String]
 
     public static let standardAxioms = ["Classical.choice", "Quot.sound", "propext"]
 
     public init(
         lean: Lean? = nil,
+        rocq: Rocq? = nil,
         tla: TLA? = nil,
         smt2: SMT2? = nil,
         require: [String] = [],
         axioms: [String] = standardAxioms
     ) {
         self.lean = lean
+        self.rocq = rocq
         self.tla = tla
         self.smt2 = smt2
         self.require = require
         self.axioms = axioms
     }
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case lean, tla, smt2, require, axioms }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case lean, rocq, tla, smt2, require, axioms }
 
     public init(from decoder: any Decoder) throws {
         try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs")
         let values = try decoder.container(keyedBy: CodingKeys.self)
         lean = try values.decodeIfPresent(Lean.self, forKey: .lean)
+        rocq = try values.decodeIfPresent(Rocq.self, forKey: .rocq)
         tla = try values.decodeIfPresent(TLA.self, forKey: .tla)
         smt2 = try values.decodeIfPresent(SMT2.self, forKey: .smt2)
         require = try values.decodeIfPresent([String].self, forKey: .require) ?? []
@@ -161,6 +227,7 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
     public var provers: Set<String> {
         var names: Set<String> = []
         if lean != nil { names.insert("lean") }
+        if rocq != nil { names.insert("rocq") }
         if tla != nil { names.insert("tla") }
         if smt2 != nil { names.insert("smt2") }
         return names
@@ -205,6 +272,8 @@ public struct ProofFinding: Sendable, Equatable, Codable {
         case proofUnattached = "proof-unattached"
         /// A directive naming a prover the configuration does not set up.
         case proofUnknownProver = "proof-unknown-prover"
+        /// An SMT/prover execution failed or returned an unexpected/counterexample verdict.
+        case proofSolverFailed = "proof-solver-failed"
 
         public var severity: Severity {
             switch self {
@@ -216,14 +285,16 @@ public struct ProofFinding: Sendable, Equatable, Codable {
         public var summary: String {
             switch self {
             case .proofMissing: "A cited name is not declared by its prover."
-            case .proofAdmitted: "A cited statement rests on an axiom outside the allowed ones (or on sorry)."
+            case .proofAdmitted: "A cited statement rests on an axiom outside the allowed ones (or on sorry/Admitted)."
             case .proofUncited: "A required statement is not cited by any code."
             case .proofChanged:
                 "A cited statement changed since the lock: re-read the code citing it, then --write-lock."
             case .proofCodeChanged:
                 "A cited declaration changed since the lock: re-verify it against its proof, then --write-lock."
-            case .proofUnattached: "A @fc:proof directive is malformed or not directly before a declaration."
-            case .proofUnknownProver: "A @fc:proof directive names a prover the configuration does not set up."
+            case .proofUnattached: "A @fc:proof or @Proof directive is malformed or not directly before a declaration."
+            case .proofUnknownProver: "A proof citation names a prover the configuration does not set up."
+            case .proofSolverFailed:
+                "The external solver failed to prove a cited specification or its non-vacuity check."
             }
         }
     }
@@ -259,7 +330,7 @@ public enum ProofCheck {
         var findings: [ProofFinding] = problems.map {
             ProofFinding(rule: .proofUnattached, message: $0.message, path: $0.path, line: $0.line, column: $0.column)
         }
-        let allowed = Set(configuration.axioms).subtracting(["sorryAx"])
+        let allowed = Set(configuration.axioms).subtracting(["sorryAx", "Admitted"])
         for annotation in annotations {
             func finding(_ rule: ProofFinding.Rule, _ message: String) -> ProofFinding {
                 ProofFinding(

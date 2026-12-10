@@ -24,7 +24,8 @@ actor Session {
 | `fcheck tla --type T` | A TLA+ module and TLC configuration for one type. |
 | `fcheck check` | Findings: `reentrancy`, `lock-gap`, `stale-index`. |
 | `fcheck facts` | Everything above as JSON. |
-| `fcheck proofs` | Checks the `@fc:proof` citations between the code and its Lean or TLA+ statements. |
+| `fcheck proofs` | Checks `@Proof` macro attributes and `@fc:proof` citations against Lean, Rocq (Coq), TLA+, and SMT-LIB2, with optional Z3 solving and JSON receipts. |
+| `fcheck verify` | Verifies Swift `@Spec` contracts with bit-precise SMT (Z3) and lowers contracts to SMT-LIB2, Lean 4, Rocq, or Swift Testing property harnesses. |
 
 The TLA+ model over-approximates: TLC can show a trace the code can follow, and cannot prove the code correct.
 

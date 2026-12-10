@@ -5,17 +5,38 @@ public import SwiftSyntax
 /// Uses pure-Swift FIPS 180-4 SHA-256 so fingerprints are identical across macOS and Linux with
 /// zero external crypto dependencies and zero unsafe pointers.
 public enum ProofFingerprint {
-    /// Normalizes a Swift declaration by hashing its syntax token stream without comments or
-    /// whitespace trivia. Reformatting or editing comments keeps the fingerprint unchanged; any
-    /// edit to tokens (operators, literals, guards, types, statements) changes it.
+    /// Normalizes a Swift declaration by hashing its syntax token stream without comments,
+    /// whitespace trivia, or `@Proof(...)` citation attributes. Reformatting, editing comments,
+    /// or updating a `@Proof` note keeps the fingerprint unchanged; any edit to code tokens or
+    /// `@Spec`/`@Invariant` contracts changes it.
     public static func declaration(_ decl: DeclSyntax) -> String {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(512)
-        for token in decl.tokens(viewMode: .sourceAccurate) {
+        let skipped = proofAttributeTokenIDs(in: decl)
+        for token in decl.tokens(viewMode: .sourceAccurate) where !skipped.contains(token.id) {
             bytes.append(contentsOf: token.text.utf8)
             bytes.append(0)
         }
         return sha256Hex(bytes)
+    }
+
+    private static func proofAttributeTokenIDs(in decl: DeclSyntax) -> Set<SyntaxIdentifier> {
+        guard let attributed = decl.asProtocol((any WithAttributesSyntax).self) else { return [] }
+        var ids: Set<SyntaxIdentifier> = []
+        for element in attributed.attributes {
+            guard case .attribute(let attr) = element,
+                isProofAttribute(attr)
+            else { continue }
+            for token in attr.tokens(viewMode: .sourceAccurate) {
+                ids.insert(token.id)
+            }
+        }
+        return ids
+    }
+
+    static func isProofAttribute(_ attr: AttributeSyntax) -> Bool {
+        let name = attr.attributeName.trimmedDescription
+        return name == "Proof" || name.hasSuffix(".Proof")
     }
 
     /// Normalizes SMT-LIB2 text by stripping `;` line comments and collapsing runs of whitespace

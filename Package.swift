@@ -1,4 +1,5 @@
 // swift-tools-version: 6.4
+import CompilerPluginSupport
 import PackageDescription
 
 let strictSwiftSettings: [SwiftSetting] = [
@@ -16,6 +17,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "FCheckCore", targets: ["FCheckCore"]),
+        .library(name: "FCheckContracts", targets: ["FCheckContracts"]),
         .executable(name: "fcheck", targets: ["fcheck"]),
     ],
     dependencies: [
@@ -32,6 +34,23 @@ let package = Package(
         ),
     ],
     targets: [
+        .macro(
+            name: "FCheckMacros",
+            dependencies: [
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+                .product(name: "SwiftDiagnostics", package: "swift-syntax"),
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
+            ],
+            swiftSettings: strictSwiftSettings
+        ),
+        .target(
+            name: "FCheckContracts",
+            dependencies: ["FCheckMacros"],
+            swiftSettings: strictSwiftSettings
+        ),
         .target(
             name: "FCheckCore",
             dependencies: [
@@ -39,6 +58,7 @@ let package = Package(
                 .product(name: "Primitives", package: "AnalyzerKit"),
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
+                .product(name: "SwiftOperators", package: "swift-syntax"),
                 .product(name: "ProjectModel", package: "AnalyzerKit"),
                 .product(name: "SourceCorpus", package: "AnalyzerKit"),
                 .product(name: "CorpusScan", package: "AnalyzerKit"),
@@ -80,6 +100,19 @@ let package = Package(
                 .product(name: "ProjectModel", package: "AnalyzerKit"),
             ],
             exclude: ["Goldens"],
+            swiftSettings: strictSwiftSettings
+        ),
+        .testTarget(
+            name: "FCheckContractsTests",
+            dependencies: [
+                "FCheckContracts",
+                "FCheckMacros",
+                .product(name: "SwiftDiagnostics", package: "swift-syntax"),
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+            ],
             swiftSettings: strictSwiftSettings
         ),
     ],

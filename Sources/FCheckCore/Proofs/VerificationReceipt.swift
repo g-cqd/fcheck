@@ -1,0 +1,154 @@
+internal import ProjectModel
+
+/// An auditable, deterministic receipt of a `fcheck proofs` or `fcheck verify` run.
+///
+/// Follows Google Anneal's receipt discipline: every report states explicitly what was proved,
+/// what was checked only syntactically, which axioms were permitted, and what remains in the
+/// Trusted Computing Base (TCB).
+public struct VerificationReceipt: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable {
+        /// Every obligation was checked by a kernel or solver and passed with zero findings.
+        case verified
+        /// Checks passed, but at least one prover ran in syntax-only mode or warnings were present.
+        case tainted
+        /// One or more errors or failed proof obligations were reported.
+        case failed
+    }
+
+    public struct ProverSummary: Codable, Sendable, Equatable {
+        /// `lean`, `rocq`, `smt2`, `tla`.
+        public var prover: String
+        /// `kernel` (Lean/Rocq kernel), `solver` (Z3/CVC5), or `syntax` (source-only index).
+        public var mode: String
+        /// Pinned toolchain string when available (e.g. `leanprover/lean4:v4.21.0`).
+        public var toolchain: String?
+        /// Number of declared statements indexed or verified.
+        public var statementsChecked: Int
+        /// Number of specs whose solver checks passed (SMT2).
+        public var solverChecksPassed: Int?
+
+        public init(
+            prover: String,
+            mode: String,
+            toolchain: String? = nil,
+            statementsChecked: Int,
+            solverChecksPassed: Int? = nil
+        ) {
+            self.prover = prover
+            self.mode = mode
+            self.toolchain = toolchain
+            self.statementsChecked = statementsChecked
+            self.solverChecksPassed = solverChecksPassed
+        }
+    }
+
+    public struct CitationSummary: Codable, Sendable, Equatable {
+        public var role: ProofAnnotation.Role
+        public var reference: String
+        public var declaration: String
+        public var path: String
+        public var line: Int
+        public var codeFingerprint: String?
+        public var statementFingerprint: String?
+        public var axioms: [String]?
+
+        public init(
+            role: ProofAnnotation.Role,
+            reference: String,
+            declaration: String,
+            path: String,
+            line: Int,
+            codeFingerprint: String?,
+            statementFingerprint: String?,
+            axioms: [String]?
+        ) {
+            self.role = role
+            self.reference = reference
+            self.declaration = declaration
+            self.path = path
+            self.line = line
+            self.codeFingerprint = codeFingerprint
+            self.statementFingerprint = statementFingerprint
+            self.axioms = axioms
+        }
+    }
+
+    public var schemaVersion: Int = 1
+    public var tool: String = ToolInfo.name
+    public var version: String = ToolInfo.version
+    public var status: Status
+    public var allowedAxioms: [String]
+    public var provers: [ProverSummary]
+    public var citations: [CitationSummary]
+    public var findings: [ProofFinding]
+    public var tcbAssumptions: [String]
+
+    public init(
+        status: Status,
+        allowedAxioms: [String],
+        provers: [ProverSummary],
+        citations: [CitationSummary],
+        findings: [ProofFinding],
+        tcbAssumptions: [String]
+    ) {
+        self.status = status
+        self.allowedAxioms = allowedAxioms
+        self.provers = provers
+        self.citations = citations
+        self.findings = findings
+        self.tcbAssumptions = tcbAssumptions
+    }
+
+    /// Builds a receipt from citations, prover facts, findings, and prover execution modes.
+    public static func make(
+        annotations: [ProofAnnotation],
+        configuration: ProofConfiguration,
+        facts: [String: ProofFacts],
+        provers: [ProverSummary],
+        findings: [ProofFinding]
+    ) -> Self {
+        let hasError = findings.contains { $0.severity == .error }
+        let hasWarning = findings.contains { $0.severity == .warning }
+        let hasSyntaxOnly = provers.contains { $0.mode == "syntax" }
+        let status: Status =
+            if hasError { .failed } else if hasWarning || hasSyntaxOnly { .tainted } else { .verified }
+
+        let citations = annotations.map { ann in
+            let decl = facts[ann.prover]?.declarations[ann.name]
+            return CitationSummary(
+                role: ann.role,
+                reference: ann.reference,
+                declaration: ann.declaration ?? "?",
+                path: ann.path,
+                line: ann.line,
+                codeFingerprint: ann.codeFingerprint,
+                statementFingerprint: decl?.statement,
+                axioms: decl?.axioms
+            )
+        }
+        var assumptions = [
+            "Swift compiler (swiftc) and target platform semantics",
+            "SwiftSyntax source parser and AST token fingerprinting",
+        ]
+        for prover in provers {
+            switch prover.mode {
+            case "kernel":
+                assumptions.append("\(prover.prover) proof kernel (\(prover.toolchain ?? "unpinned"))")
+            case "solver":
+                assumptions.append("\(prover.prover) SMT solver (\(prover.toolchain ?? "PATH"))")
+            default:
+                assumptions.append(
+                    "\(prover.prover) checked in syntax-only mode (external model/prover execution not verified by fcheck)"
+                )
+            }
+        }
+        return Self(
+            status: status,
+            allowedAxioms: configuration.axioms.sorted(),
+            provers: provers.sorted { $0.prover < $1.prover },
+            citations: citations,
+            findings: findings,
+            tcbAssumptions: assumptions
+        )
+    }
+}
