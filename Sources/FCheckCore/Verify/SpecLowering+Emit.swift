@@ -85,6 +85,18 @@ extension SpecLowering {
             }
         }
         let rest = Array(items.dropFirst())
+        if case .decl(let decl) = first.item,
+            let varDecl = decl.as(VariableDeclSyntax.self),
+            varDecl.bindingSpecifier.tokenKind == .keyword(.let),
+            varDecl.bindings.count == 1,
+            let binding = varDecl.bindings.first,
+            let ident = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
+            let initExpr = binding.initializer?.value,
+            let restStr = liftStatementsToLean(rest)
+        {
+            let initStr = renderExpr(BitVecVCGen.foldOperators(initExpr), dialect: .lean, asProp: false)
+            return "let \(ident) := \(initStr); \(restStr)"
+        }
         let ifExpr: IfExprSyntax? =
             if case .expr(let e) = first.item { e.as(IfExprSyntax.self) } else if case .stmt(let s) = first.item {
                 s.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
@@ -120,6 +132,12 @@ extension SpecLowering {
             let inner = tuple.elements.first?.expression
         {
             return "(\(renderExpr(inner, dialect: dialect, asProp: asProp)))"
+        }
+        if let ternary = expr.as(TernaryExprSyntax.self) {
+            let c = renderExpr(ternary.condition, dialect: dialect, asProp: true)
+            let t = renderExpr(ternary.thenExpression, dialect: dialect, asProp: asProp)
+            let e = renderExpr(ternary.elseExpression, dialect: dialect, asProp: asProp)
+            return "(if \(c) then \(t) else \(e))"
         }
         if dialect == .lean, let member = expr.as(MemberAccessExprSyntax.self),
             let base = member.base?.trimmedDescription,
