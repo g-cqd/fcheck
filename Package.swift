@@ -32,6 +32,10 @@ let package = Package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
             revision: "bdcea02f1e3329f4048cd95b50f9195c62050440"
         ),
+        .package(
+            url: "https://github.com/g-cqd/AemiFormal.git",
+            revision: "8d61ec43234a0b0f7c7873a4a1d832f64443bb3f"
+        ),
     ],
     targets: [
         .macro(
@@ -68,6 +72,10 @@ let package = Package(
                 .product(name: "Suppression", package: "AnalyzerKit"),
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiText", package: "Aemi"),
+                .product(name: "FormalSupport", package: "AemiFormal"),
+                .product(name: "LeanKernel", package: "AemiFormal"),
+                .product(name: "TLACore", package: "AemiFormal"),
+                .product(name: "TLC", package: "AemiFormal"),
             ],
             swiftSettings: strictSwiftSettings
         ),

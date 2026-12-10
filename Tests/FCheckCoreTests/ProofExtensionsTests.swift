@@ -212,4 +212,77 @@ import Testing
         #expect(modelAndReplay.tcbAssumptions.contains { $0.contains("model checker") })
         #expect(modelAndReplay.tcbAssumptions.contains { $0.contains("proof kernel") })
     }
+
+    @Test("AemiFormalEngine runs TLC model checking in-process for valid and buggy specs")
+    func inProcessTLCVerification() async {
+        let spec = """
+            ---- MODULE Counter ----
+            EXTENDS Naturals
+            VARIABLE x
+            Init == x = 0
+            Next == x < 3 /\\ x' = x + 1 \\/ x = 3 /\\ x' = 3
+            InvOK == x <= 3
+            InvBad == x < 2
+            ====
+            """
+        let ok = await AemiFormalEngine.checkTLA(
+            specText: spec,
+            cfgText: "INIT Init\nNEXT Next\nINVARIANT InvOK\n",
+            workers: 2
+        )
+        #expect(ok.passed)
+        #expect(ok.distinctStates == 4)
+
+        let bad = await AemiFormalEngine.checkTLA(
+            specText: spec,
+            cfgText: "INIT Init\nNEXT Next\nINVARIANT InvBad\n",
+            workers: 2
+        )
+        #expect(!bad.passed)
+        #expect(bad.detail.contains("InvBad"))
+    }
+
+    @Test("AemiFormalEngine runs Lean 4 NDJSON v3.1 kernel checking in-process and rejects ProjFromProp")
+    func inProcessLeanKernelVerification() async {
+        let validNDJSON = """
+            {"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"}}}
+            {"in":1,"str":{"pre":0,"str":"u"}}
+            {"in":2,"str":{"pre":0,"str":"A"}}
+            {"in":3,"str":{"pre":0,"str":"x"}}
+            {"in":4,"str":{"pre":0,"str":"id"}}
+            {"il":1,"param":1}
+            {"ie":0,"sort":1}
+            {"ie":1,"bvar":0}
+            {"ie":2,"bvar":1}
+            {"ie":3,"forallE":{"binderInfo":"default","name":3,"type":1,"body":2}}
+            {"ie":4,"forallE":{"binderInfo":"default","name":2,"type":0,"body":3}}
+            {"ie":5,"lam":{"binderInfo":"default","name":3,"type":1,"body":1}}
+            {"ie":6,"lam":{"binderInfo":"default","name":2,"type":0,"body":5}}
+            {"def":{"name":4,"levelParams":[1],"type":4,"value":6,"hints":{"regular":1},"safety":"safe","all":[4]}}
+            """
+        let ok = await AemiFormalEngine.checkLeanExport(bytes: [UInt8](validNDJSON.utf8))
+        #expect(ok.passed)
+        #expect(ok.checkedDeclarations == 1)
+
+        let projFromProp = """
+            {"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"}}}
+            {"in":1,"str":{"pre":0,"str":"Wrap"}}
+            {"in":2,"str":{"pre":1,"str":"mk"}}
+            {"in":3,"str":{"pre":0,"str":"unwrap"}}
+            {"in":4,"str":{"pre":0,"str":"w"}}
+            {"in":5,"str":{"pre":0,"str":"bad"}}
+            {"ie":0,"sort":0}
+            {"ie":1,"const":{"name":1,"us":[]}}
+            {"ie":2,"forallE":{"binderInfo":"default","body":1,"name":3,"type":0}}
+            {"inductive":{"ctors":[{"cidx":0,"induct":1,"isUnsafe":false,"levelParams":[],"name":2,"numFields":1,"numParams":0,"type":2}],"recs":[],"types":[{"all":[1],"ctors":[2],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[],"name":1,"numIndices":0,"numNested":0,"numParams":0,"type":0}]}}
+            {"ie":3,"bvar":0}
+            {"ie":4,"proj":{"idx":0,"struct":3,"typeName":1}}
+            {"ie":5,"forallE":{"binderInfo":"default","body":0,"name":4,"type":1}}
+            {"ie":6,"lam":{"binderInfo":"default","body":4,"name":4,"type":1}}
+            {"def":{"all":[5],"hints":"opaque","levelParams":[],"name":5,"safety":"safe","type":5,"value":6}}
+            """
+        let bad = await AemiFormalEngine.checkLeanExport(bytes: [UInt8](projFromProp.utf8))
+        #expect(!bad.passed)
+        #expect(bad.detail.contains("Prop"))
+    }
 }

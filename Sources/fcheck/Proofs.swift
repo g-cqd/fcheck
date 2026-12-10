@@ -369,22 +369,29 @@ struct Proofs: AsyncParsableCommand {
         var passed = 0
         var findings: [ProofFinding] = []
         let workers = max(1, tla.workers ?? 2)
+        let checkDeadlock = !(tla.noDeadlock ?? false)
 
-        for (file, _) in tlaFiles {
+        for (file, specText) in tlaFiles {
             let stemPath = String(file.dropLast(4))
             let stem = URL(fileURLWithPath: stemPath).lastPathComponent
             let mainCfg = stemPath + ".cfg"
             if FileManager.default.fileExists(atPath: mainCfg) {
-                var args = ["tlc", file, mainCfg, "--workers", "\(workers)", "--json"]
-                if tla.noDeadlock == true { args.append("--no-deadlock") }
-                let outcome = try await runChecker(checker, arguments: args, timeout: tla.timeout)
-                if outcome.status == 0 {
+                let (ok, output) = try await runSingleTLA(
+                    checker: checker,
+                    specPath: file,
+                    specText: specText,
+                    cfgPath: mainCfg,
+                    workers: workers,
+                    checkDeadlock: checkDeadlock,
+                    timeout: tla.timeout
+                )
+                if ok {
                     passed += 1
                 } else {
                     findings.append(
                         ProofFinding(
                             rule: .proofSolverFailed,
-                            message: "tla:\(stem) failed \(checker) model check: \(outcome.output)",
+                            message: "tla:\(stem) failed \(checker) model check: \(output)",
                             path: file,
                             line: 1,
                             column: 1
@@ -394,10 +401,16 @@ struct Proofs: AsyncParsableCommand {
             }
             let buggyCfg = stemPath + ".buggy.cfg"
             if FileManager.default.fileExists(atPath: buggyCfg) {
-                var args = ["tlc", file, buggyCfg, "--workers", "\(workers)", "--json"]
-                if tla.noDeadlock == true { args.append("--no-deadlock") }
-                let outcome = try await runChecker(checker, arguments: args, timeout: tla.timeout)
-                if outcome.status == 0 {
+                let (ok, _) = try await runSingleTLA(
+                    checker: checker,
+                    specPath: file,
+                    specText: specText,
+                    cfgPath: buggyCfg,
+                    workers: workers,
+                    checkDeadlock: checkDeadlock,
+                    timeout: tla.timeout
+                )
+                if ok {
                     findings.append(
                         ProofFinding(
                             rule: .proofSolverFailed,
@@ -415,17 +428,52 @@ struct Proofs: AsyncParsableCommand {
         return (passed, findings)
     }
 
-    private func verifyLeanExportFile(_ path: String, allowedAxioms: [String]) async throws -> [ProofFinding] {
-        var args = ["lean-check", path, "--json"]
-        for ax in allowedAxioms where ax != "sorryAx" {
-            args += ["--allow-axiom", ax]
+    private func runSingleTLA(
+        checker: String,
+        specPath: String,
+        specText: String,
+        cfgPath: String,
+        workers: Int,
+        checkDeadlock: Bool,
+        timeout: Duration
+    ) async throws -> (passed: Bool, detail: String) {
+        if checker == "aemiformal" {
+            guard let cfgText = try? String(contentsOfFile: cfgPath, encoding: .utf8) else {
+                return (false, "cannot read \(cfgPath)")
+            }
+            let outcome = await AemiFormalEngine.checkTLA(
+                specText: specText,
+                cfgText: cfgText,
+                workers: workers,
+                checkDeadlock: checkDeadlock
+            )
+            return (outcome.passed, outcome.detail)
         }
-        let outcome = try await runChecker("aemiformal", arguments: args, timeout: .seconds(120))
-        if outcome.status == 0 { return [] }
+        var args = ["tlc", specPath, cfgPath, "--workers", "\(workers)", "--json"]
+        if !checkDeadlock { args.append("--no-deadlock") }
+        let outcome = try await runChecker(checker, arguments: args, timeout: timeout)
+        return (outcome.status == 0, outcome.output)
+    }
+
+    private func verifyLeanExportFile(_ path: String, allowedAxioms: [String]) async throws -> [ProofFinding] {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            return [
+                ProofFinding(
+                    rule: .proofSolverFailed,
+                    message: "cannot read Lean export file \(path)",
+                    path: path,
+                    line: 1,
+                    column: 1
+                )
+            ]
+        }
+        let allowed = Set(allowedAxioms.filter { $0 != "sorryAx" })
+        let outcome = await AemiFormalEngine.checkLeanExport(bytes: [UInt8](data), allowedAxioms: allowed)
+        if outcome.passed { return [] }
         return [
             ProofFinding(
                 rule: .proofSolverFailed,
-                message: "independent Lean kernel replay failed: \(outcome.output)",
+                message: "independent Lean kernel replay failed: \(outcome.detail)",
                 path: path,
                 line: 1,
                 column: 1
