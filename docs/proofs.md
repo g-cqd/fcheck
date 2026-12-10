@@ -108,22 +108,39 @@ An unknown key fails the run with exit 78. So does a Lean project whose `lean-to
 Exit status: 1 when an error is reported (or a warning, with `--strict`), 0 otherwise; 64 for a bad argument, 78 for a
 bad configuration, 70 when a prover could not run, 74 when the lock or receipt cannot be written.
 
-## `fcheck verify` (Profile v1)
+## `fcheck verify`
 
-Profile v1 verifies pure Swift functions over `Bool`, `Void`, and fixed-width signed/unsigned integers (`Int`, `Int8`–`Int64`,
-`UInt`, `UInt8`–`UInt64`), lowering directly to SMT-LIB2 `QF_BV` with exact Swift semantics:
+Verifies Swift `@Spec` and `/// @fc:spec` contracts over `Bool`, `Void`, fixed-width signed/unsigned integers
+(`Int`, `Int8`–`Int64`, `UInt`, `UInt8`–`UInt64`), flat value `struct`s (with `@Invariant` / `@fc:invariant`), and
+contiguous buffers (`Span<T>`, `MutableSpan<T>`, `[T]`, `InlineArray<N, T>`), lowering directly to SMT-LIB2 `QF_BV` /
+`QF_ABV` with exact Swift semantics:
 
-- **Non-vacuity:** checks that `requires` is satisfiable (`sat`), preventing vacuous proofs.
-- **Trap freedom (SPARK Silver):** checked `+`, `-`, `*`, unary `-`, `/`, `%`, `<<`, `>>`, `precondition`, and `assert`
-  emit explicit overflow, division-by-zero, `T.min / -1`, and shift-range obligations unless `effects: .mayTrap` is set.
-  Wrapping `&+`, `&-`, `&*`, `&<<`, `&>>` perform modular bit-vector arithmetic without trapping.
-- **Postconditions, loops & hints:** verifies every `ensures` clause (including `old(x)` on `inout` parameters and
-  `implies(p, q)`), `#proofAssert(...)`, and inductive `while` loops with `#loopInvariant(inv, decreases: rank)`
-  (proving initiation, preservation, and termination for unbounded iteration counts), failing closed on unsupported
-  constructs or excessive depth/paths.
-- **Standard Lean 4 project export:** `--emit-lean-project <dir> --module-name <Name>` generates `lean-toolchain`,
-  `lakefile.toml`, and `<Name>.lean` with lifted executable definitions and `bv_decide` theorems ready for `lake build`
-  and `lake env leanchecker`; `--check-generated` fails CI if any emitted file drifts.
+- **Non-vacuity:** checks that `requires` and assumed type invariants are satisfiable (`sat`), preventing vacuous proofs.
+- **Trap & bounds freedom (SPARK Silver):** checked `+`, `-`, `*`, unary `-`, `/`, `%`, `<<`, `>>`, `precondition`,
+  `assert`, and slice subscripts (`buf[i]`, `buf[i] = v`) emit explicit overflow, division-by-zero, `T.min / -1`,
+  shift-range, and `0 <= i && i < count` bounds obligations unless `effects: .mayTrap` is set. Wrapping `&+`, `&-`,
+  `&*`, `&<<`, `&>>` perform modular bit-vector arithmetic without trapping.
+- **Modular calls, structs, loops & postconditions:** inlines `@Pure` helpers, checks callee `requires` and assumes
+  callee `ensures` on `@Spec` calls, proves `@Invariant` establishment in `init` and preservation in `mutating func`,
+  verifies `ensures` (including `old(x)` and `implies(p, q)`), `#proofAssert(...)`, and inductive `while` loops via
+  `#loopInvariant(inv, decreases: rank)`, failing closed on unsupported constructs or excessive depth/paths.
+
+### `fcheck verify` options
+
+| Option | What it does |
+| --- | --- |
+| `--solver <name>` | SMT solver command on `PATH` (default: `z3`). |
+| `--timeout-seconds <n>` | Per-obligation solver timeout in seconds (default: `30`). |
+| `--no-solve` | Generate obligations and `--emit-*` outputs without invoking the SMT solver. |
+| `--emit-smt2 <dir>` | Write one combined `.smt2` file per verified function to `<dir>`. |
+| `--emit-lean <file>` | Write a span-free Lean 4 module to `<file>`. |
+| `--emit-lean-project <dir>` | Write a complete standard Lean 4 Lake project (`lean-toolchain`, `lakefile.toml`, `<Module>.lean`) with lifted definitions and `bv_decide` theorems. |
+| `--emit-rocq <file>` | Write a span-free Rocq (Coq) specification module to `<file>`. |
+| `--emit-checks <file>` | Write deterministic seeded Swift Testing contract checks to `<file>`. |
+| `--check-generated` | Fail (exit 1) if any `--emit-*` target differs from the newly generated content (CI freshness gate). |
+| `--module-name <name>` | Module name used for `--emit-lean`, `--emit-lean-project`, `--emit-rocq`, and `--emit-checks` (default: `Spec`). |
+| `--format <xcode\|json>` | Output format (`xcode` or `json`, default: `xcode`). |
+| `--quiet` | Suppress summary messages on stderr (errors only). |
 
 ## The lock and verification receipt
 

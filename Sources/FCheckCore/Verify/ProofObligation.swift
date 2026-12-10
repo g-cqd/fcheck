@@ -3,8 +3,12 @@ public struct ProofObligation: Sendable, Equatable {
     public enum Kind: String, Sendable, Codable {
         /// Preconditions must be satisfiable (guards against vacuous proofs).
         case nonVacuity = "non-vacuity"
-        /// Arithmetic overflow, division-by-zero, shift-range, or assertion trap freedom (SPARK Silver).
+        /// Arithmetic overflow, division-by-zero, shift-range, bounds, or assertion trap freedom (SPARK Silver).
         case trapFreedom = "trap-freedom"
+        /// Callee `@Spec(requires: ...)` precondition at a modular call site.
+        case precondition = "precondition"
+        /// Struct `@Invariant(...)` established by `init` or preserved by `mutating func`.
+        case typeInvariant = "type-invariant"
         /// Loop invariant initiation (holds on entry) or preservation (holds across iterations).
         case loopInvariant = "loop-invariant"
         /// Loop termination variant (`decreases:` non-negative and strictly decreasing).
@@ -18,9 +22,7 @@ public struct ProofObligation: Sendable, Equatable {
     public var id: String
     public var kind: Kind
     public var description: String
-    /// Self-contained SMT-LIB2 query (`QF_BV`).
     public var smt2: String
-    /// Expected solver verdict (`"sat"` for non-vacuity, `"unsat"` for safety/postconditions).
     public var expected: String
 
     public init(id: String, kind: Kind, description: String, smt2: String, expected: String) {

@@ -13,13 +13,6 @@ import SwiftParser
 #else
     import Foundation
 #endif
-#if canImport(Darwin)
-    import Darwin
-    private let processExit = Darwin.exit
-#else
-    import Glibc
-    private let processExit = Glibc.exit
-#endif
 
 /// `fcheck verify`: verifies Swift `@Spec` contracts with bit-precise SMT (Z3) and lowers
 /// contracts to SMT-LIB2, standard Lean 4 Lake projects, Rocq, or Swift Testing harnesses.
@@ -103,69 +96,27 @@ struct Verify: AsyncParsableCommand {
         let cwd = FileManager.default.currentDirectoryPath
         let roots = paths.isEmpty ? ["."] : paths
         if let missing = roots.first(where: { !FileManager.default.fileExists(atPath: $0) }) {
-            fail("no such file or directory: \(missing)", status: .usage)
+            write("fcheck verify: no such file or directory: \(missing)\n", to: .standardError)
+            throw ExitCode(ExitStatus.usage.rawValue)
         }
         let files = roots.flatMap { Self.swiftFiles($0, root: cwd) }
-        var contracts: [FunctionContract] = []
+        var scans: [SpecScan] = []
         for file in files {
             guard let bytes = try? BoundedFileReader.read(path: file, cap: 16 << 20) else { continue }
-            contracts +=
-                SpecScan(path: file, source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))).contracts
+            scans.append(SpecScan(path: file, source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))))
         }
+        let catalog = SpecScan.catalog(from: scans)
+        let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
 
-        var driftFound = false
-        if let leanFile = emitLean {
-            driftFound =
-                try emitOrCheck(SpecLowering.emitLean(moduleName: moduleName, contracts: contracts), at: leanFile)
-                || driftFound
-        }
-        if let leanDir = emitLeanProject {
-            let project = SpecLowering.emitLeanProject(moduleName: moduleName, contracts: contracts)
-            for (name, content) in project.files.sorted(by: { $0.key < $1.key }) {
-                driftFound = try emitOrCheck(content, at: leanDir + "/" + name) || driftFound
-            }
-        }
-        if let rocqFile = emitRocq {
-            driftFound =
-                try emitOrCheck(SpecLowering.emitRocq(moduleName: moduleName, contracts: contracts), at: rocqFile)
-                || driftFound
-        }
-        if let checksFile = emitChecks {
-            let checks = SpecLowering.emitSwiftChecks(
-                moduleImport: moduleName,
-                suiteName: "\(moduleName)ContractChecksTests",
-                contracts: contracts
-            )
-            driftFound = try emitOrCheck(checks, at: checksFile) || driftFound
-        }
-
+        var anyFailed = try emitRequestedArtifacts(contracts: verifiable)
         var results: [FunctionResult] = []
-        var anyFailed = driftFound
-        var smtFilesToWrite: [String: String] = [:]
+        var smtFiles: [String: String] = [:]
 
-        for contract in contracts {
+        for contract in verifiable {
             do {
-                let unit = try BitVecVCGen.generate(for: contract)
-                smtFilesToWrite["\(contract.name).smt2"] = unit.combinedSMT2
-                var obResults: [ObligationResult] = []
-                var fnFailed = false
-                if !noSolve {
-                    for ob in unit.obligations {
-                        let outcome = try await solve(ob)
-                        if outcome.status != "proved" { fnFailed = true }
-                        obResults.append(outcome)
-                    }
-                } else {
-                    obResults = unit.obligations.map {
-                        ObligationResult(
-                            id: $0.id,
-                            kind: $0.kind.rawValue,
-                            description: $0.description,
-                            status: "generated",
-                            counterexample: nil
-                        )
-                    }
-                }
+                let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
+                smtFiles["\(contract.name).smt2"] = unit.combinedSMT2
+                let (obResults, fnFailed) = try await evaluateObligations(unit.obligations)
                 if fnFailed { anyFailed = true }
                 results.append(
                     FunctionResult(
@@ -193,12 +144,65 @@ struct Verify: AsyncParsableCommand {
         }
 
         if let smtDir = emitSmt2 {
-            for (name, content) in smtFilesToWrite.sorted(by: { $0.key < $1.key }) {
+            for (name, content) in smtFiles.sorted(by: { $0.key < $1.key }) {
                 anyFailed = try emitOrCheck(content, at: smtDir + "/" + name) || anyFailed
             }
         }
         report(results)
         if anyFailed { throw ExitCode(ExitStatus.findings.rawValue) }
+    }
+
+    private func emitRequestedArtifacts(contracts: [FunctionContract]) throws -> Bool {
+        var targets: [(String, String)] = []
+        if let leanFile = emitLean {
+            targets.append((leanFile, SpecLowering.emitLean(moduleName: moduleName, contracts: contracts)))
+        }
+        if let leanDir = emitLeanProject {
+            for (name, body) in SpecLowering.emitLeanProject(moduleName: moduleName, contracts: contracts).files.sorted(
+                by: { $0.key < $1.key })
+            {
+                targets.append((leanDir + "/" + name, body))
+            }
+        }
+        if let rocqFile = emitRocq {
+            targets.append((rocqFile, SpecLowering.emitRocq(moduleName: moduleName, contracts: contracts)))
+        }
+        if let checksFile = emitChecks {
+            let text = SpecLowering.emitSwiftChecks(
+                moduleImport: moduleName,
+                suiteName: "\(moduleName)ContractChecksTests",
+                contracts: contracts
+            )
+            targets.append((checksFile, text))
+        }
+        var drift = false
+        for (path, content) in targets {
+            drift = try emitOrCheck(content, at: path) || drift
+        }
+        return drift
+    }
+
+    private func evaluateObligations(_ obligations: [ProofObligation]) async throws -> ([ObligationResult], Bool) {
+        if noSolve {
+            let generated = obligations.map {
+                ObligationResult(
+                    id: $0.id,
+                    kind: $0.kind.rawValue,
+                    description: $0.description,
+                    status: "generated",
+                    counterexample: nil
+                )
+            }
+            return (generated, false)
+        }
+        var results: [ObligationResult] = []
+        var failed = false
+        for ob in obligations {
+            let outcome = try await solve(ob)
+            if outcome.status != "proved" { failed = true }
+            results.append(outcome)
+        }
+        return (results, failed)
     }
 
     private func emitOrCheck(_ content: String, at path: String) throws -> Bool {
@@ -224,68 +228,60 @@ struct Verify: AsyncParsableCommand {
         defer { try? FileManager.default.removeItem(at: tmp) }
         try Data(obligation.smt2.utf8).write(to: tmp)
         let seconds = max(1, timeoutSeconds)
-        let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", tmp.path] : [tmp.path]
-        let environment = BoundedProcess.environment(.scrubbedAdding([]), source: ProcessInfo.processInfo.environment)
         do {
-            let res = try await BoundedProcess.run(
-                "/usr/bin/env",
-                [solver] + args,
-                directory: FileManager.default.currentDirectoryPath,
-                environment: environment,
-                timeout: .seconds(seconds + 5),
-                outputLimit: 8 << 20
-            )
-            let lines = res.standardOutputText.split(whereSeparator: \.isNewline).map {
-                String($0).trimmingCharacters(in: .whitespaces)
-            }
-            let verdict = lines.first ?? ""
-            if verdict == obligation.expected {
+            switch try await ProofCLISupport.runSMTSolver(solver, file: tmp.path, timeout: .seconds(seconds + 5)) {
+            case .completed(_, let stdout, let stderr):
+                let lines = stdout.split(whereSeparator: \.isNewline).map { ProofCLISupport.trimHorizontal($0) }
+                let verdict = lines.first ?? ""
+                if verdict == obligation.expected {
+                    return ObligationResult(
+                        id: obligation.id,
+                        kind: obligation.kind.rawValue,
+                        description: obligation.description,
+                        status: "proved",
+                        counterexample: nil
+                    )
+                }
+                let model = lines.dropFirst().joined(separator: "\n")
+                let detail =
+                    verdict == "sat" && obligation.expected == "unsat"
+                    ? (model.isEmpty ? "counterexample found (sat)" : model)
+                    : (verdict.isEmpty ? stderr : "got `\(verdict)`, expected `\(obligation.expected)`")
                 return ObligationResult(
                     id: obligation.id,
                     kind: obligation.kind.rawValue,
                     description: obligation.description,
-                    status: "proved",
-                    counterexample: nil
+                    status: "failed",
+                    counterexample: detail
+                )
+            case .timedOut:
+                return ObligationResult(
+                    id: obligation.id,
+                    kind: obligation.kind.rawValue,
+                    description: obligation.description,
+                    status: "timeout",
+                    counterexample: "timed out after \(seconds)s"
                 )
             }
-            let model = lines.dropFirst().joined(separator: "\n")
-            let detail =
-                verdict == "sat" && obligation.expected == "unsat"
-                ? (model.isEmpty ? "counterexample found (sat)" : model)
-                : (verdict.isEmpty ? res.standardErrorText : "got `\(verdict)`, expected `\(obligation.expected)`")
-            return ObligationResult(
-                id: obligation.id,
-                kind: obligation.kind.rawValue,
-                description: obligation.description,
-                status: "failed",
-                counterexample: detail
-            )
-        } catch .timedOut {
-            return ObligationResult(
-                id: obligation.id,
-                kind: obligation.kind.rawValue,
-                description: obligation.description,
-                status: "timeout",
-                counterexample: "timed out after \(seconds)s"
-            )
-        } catch .cancelled {
+        } catch is CancellationError {
             throw CancellationError()
         } catch {
-            fail("cannot run solver `\(solver)`: \(error)", status: .internalFailure)
+            write("fcheck verify: cannot run solver `\(solver)`: \(error)\n", to: .standardError)
+            throw ExitCode(ExitStatus.internalFailure.rawValue)
         }
     }
 
     private func report(_ results: [FunctionResult]) {
         if format == "json" {
             struct Report: Encodable {
-                let schemaVersion = 1; let tool = ToolInfo.name; let version = ToolInfo.version; let solver: String;
+                let schemaVersion = 1
+                let tool = ToolInfo.name
+                let version = ToolInfo.version
+                let solver: String
                 let functions: [FunctionResult]
             }
-            var encoder = AemiJSON.JSONEncoder()
-            encoder.prettyPrinted = true
-            encoder.options.keyOrder = .sorted
-            let bytes = (try? encoder.encodeToBytes(Report(solver: solver, functions: results))) ?? []
-            write(String(decoding: bytes, as: UTF8.self) + "\n", to: .standardOutput)
+            let data = (try? ProofCLISupport.encodePrettyJSON(Report(solver: solver, functions: results))) ?? Data()
+            write(String(decoding: data, as: UTF8.self) + "\n", to: .standardOutput)
             return
         }
         for fn in results {
@@ -317,16 +313,9 @@ struct Verify: AsyncParsableCommand {
     private static func swiftFiles(_ path: String, root: String) -> [String] {
         let type = (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType
         if type == .typeDirectory {
-            return SourceDiscovery.swiftFiles(under: path) { candidate in
-                SourcePath.escapes(candidate, root: root)
-            }
+            return SourceDiscovery.swiftFiles(under: path) { SourcePath.escapes($0, root: root) }
         }
         guard path.hasSuffix(".swift"), !SourcePath.escapes(path, root: root) else { return [] }
         return [path]
-    }
-
-    private func fail(_ message: String, status: ExitStatus) -> Never {
-        write("fcheck verify: \(message)\n", to: .standardError)
-        processExit(status.rawValue)
     }
 }

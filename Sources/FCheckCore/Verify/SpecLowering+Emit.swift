@@ -31,19 +31,19 @@ extension SpecLowering {
             "",
         ]
         for contract in contracts
-        where contract.isStaticOrTopLevel
+        where contract.hasExplicitSpec
+            && contract.isStaticOrTopLevel
             && !contract.parameters.contains(where: \.isInout)
+            && contract.returnType?.isScalar == true
             && contract.returnType != .void
-            && contract.parameters.allSatisfy({ $0.type != nil })
+            && contract.parameters.allSatisfy({ $0.type?.isScalar == true })
         {
             lines.append("    @Test func `contract check: \(contract.qualifiedName)`() {")
             lines.append("        var rng = SplitMix64(state: \(seed))")
             lines.append("        var tested = 0")
             lines.append("        for _ in 0..<\(randomCases) {")
             for param in contract.parameters {
-                if let type = param.type {
-                    lines.append("            let \(param.name) = \(sampleExpr(for: type))")
-                }
+                if let type = param.type { lines.append("            let \(param.name) = \(sampleExpr(for: type))") }
             }
             if !contract.requires.isEmpty {
                 let pre = contract.requires.map { "(\($0))" }.joined(separator: " && ")
@@ -54,9 +54,7 @@ extension SpecLowering {
                 .joined(separator: ", ")
             let callee = contract.qualifiedName.split(separator: "(").first.map(String.init) ?? contract.name
             lines.append("            let result = \(callee)(\(callArgs))")
-            for ens in contract.ensures {
-                lines.append("            #expect(\(ens))")
-            }
+            for ens in contract.ensures { lines.append("            #expect(\(ens))") }
             lines.append("        }")
             lines.append("        #expect(tested > 0, \"no generated inputs satisfied requires for \(contract.name)\")")
             lines.append("    }")
@@ -76,32 +74,23 @@ extension SpecLowering {
         if items.count == 1 {
             switch first.item {
             case .stmt(let stmt):
-                if let ret = stmt.as(ReturnStmtSyntax.self), let expr = ret.expression {
-                    return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
+                return stmt.as(ReturnStmtSyntax.self)?.expression.map {
+                    renderExpr(BitVecVCGen.foldOperators($0), dialect: .lean, asProp: false)
                 }
-                return nil
             case .expr(let expr):
                 if let ifExpr = expr.as(IfExprSyntax.self) { return liftIfToLean(ifExpr, fallback: nil) }
-                return renderLean(BitVecVCGen.foldOperators(expr), asProp: false)
+                return renderExpr(BitVecVCGen.foldOperators(expr), dialect: .lean, asProp: false)
             case .decl:
                 return nil
             }
         }
-        // Lift guard-style `if cond { return a }; <rest>` into `if cond then a else <rest>`.
         let rest = Array(items.dropFirst())
-        if case .expr(let expr) = first.item, let ifExpr = expr.as(IfExprSyntax.self), ifExpr.elseBody == nil {
-            guard let restStr = liftStatementsToLean(rest) else { return nil }
-            return liftIfToLean(ifExpr, fallback: restStr)
-        }
-        if case .stmt(let stmt) = first.item,
-            let exprStmt = stmt.as(ExpressionStmtSyntax.self),
-            let ifExpr = exprStmt.expression.as(IfExprSyntax.self),
-            ifExpr.elseBody == nil
-        {
-            guard let restStr = liftStatementsToLean(rest) else { return nil }
-            return liftIfToLean(ifExpr, fallback: restStr)
-        }
-        return nil
+        let ifExpr: IfExprSyntax? =
+            if case .expr(let e) = first.item { e.as(IfExprSyntax.self) } else if case .stmt(let s) = first.item {
+                s.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
+            } else { nil }
+        guard let ifExpr, ifExpr.elseBody == nil, let restStr = liftStatementsToLean(rest) else { return nil }
+        return liftIfToLean(ifExpr, fallback: restStr)
     }
 
     private static func liftIfToLean(_ ifExpr: IfExprSyntax, fallback: String?) -> String? {
@@ -109,7 +98,7 @@ extension SpecLowering {
             case .expression(let cond) = ifExpr.conditions.first?.condition,
             let thenStr = liftBodyToLean(ifExpr.body)
         else { return nil }
-        let condStr = renderLean(BitVecVCGen.foldOperators(cond), asProp: true)
+        let condStr = renderExpr(BitVecVCGen.foldOperators(cond), dialect: .lean, asProp: true)
         let elseStr: String? =
             switch ifExpr.elseBody {
             case .codeBlock(let block): liftBodyToLean(block)
@@ -120,135 +109,96 @@ extension SpecLowering {
         return "if \(condStr) then \(thenStr) else \(elseStr)"
     }
 
-    static func lowerSwiftExprToLean(_ source: String, asProp: Bool) -> String {
+    static func lowerExprString(_ source: String, dialect: Dialect, asProp: Bool) -> String {
         let parsed = Parser.parse(source: source)
         guard parsed.statements.count == 1, case .expr(let expr) = parsed.statements.first?.item else { return source }
-        return renderLean(BitVecVCGen.foldOperators(expr), asProp: asProp)
+        return renderExpr(BitVecVCGen.foldOperators(expr), dialect: dialect, asProp: asProp)
     }
 
-    static func renderLean(_ expr: ExprSyntax, asProp: Bool) -> String {
+    static func renderExpr(_ expr: ExprSyntax, dialect: Dialect, asProp: Bool) -> String {
         if let tuple = expr.as(TupleExprSyntax.self), tuple.elements.count == 1,
             let inner = tuple.elements.first?.expression
         {
-            return "(\(renderLean(inner, asProp: asProp)))"
+            return "(\(renderExpr(inner, dialect: dialect, asProp: asProp)))"
         }
-        if let member = expr.as(MemberAccessExprSyntax.self),
+        if dialect == .lean, let member = expr.as(MemberAccessExprSyntax.self),
             let base = member.base?.trimmedDescription,
             let specType = SpecType.parse(base), case .int = specType
         {
-            let name = member.declName.baseName.text
-            if name == "min" { return "\(specType.leanType).minValue" }
-            if name == "max" { return "\(specType.leanType).maxValue" }
+            if member.declName.baseName.text == "min" { return "\(specType.leanType).minValue" }
+            if member.declName.baseName.text == "max" { return "\(specType.leanType).maxValue" }
         }
         if let prefix = expr.as(PrefixOperatorExprSyntax.self) {
             let op = prefix.operator.text
-            let inner = renderLean(prefix.expression, asProp: op == "!" ? asProp : false)
-            if op == "!" { return asProp ? "(¬ \(inner))" : "(!\(inner))" }
-            if op == "~" { return "(~~~\(inner))" }
+            let inner = renderExpr(prefix.expression, dialect: dialect, asProp: op == "!" ? asProp : false)
+            if op == "!" {
+                if dialect == .lean { return asProp ? "(¬ \(inner))" : "(!\(inner))" }
+                return asProp ? "(~ \(inner))" : "(negb \(inner))"
+            }
+            if op == "~" && dialect == .lean { return "(~~~\(inner))" }
             return "(\(op)\(inner))"
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
             let callee = call.calledExpression.trimmedDescription
             let args = Array(call.arguments)
             if callee == "implies", args.count == 2 {
+                let arrow = dialect == .lean ? "→" : "->"
                 return
-                    "(\(renderLean(args[0].expression, asProp: true)) → \(renderLean(args[1].expression, asProp: true)))"
+                    "(\(renderExpr(args[0].expression, dialect: dialect, asProp: true)) \(arrow) \(renderExpr(args[1].expression, dialect: dialect, asProp: true)))"
             }
             if (callee == "min" || callee == "max"), args.count == 2 {
+                let fn = dialect == .lean ? callee : "Z.\(callee)"
                 return
-                    "(\(callee) \(renderLean(args[0].expression, asProp: false)) \(renderLean(args[1].expression, asProp: false)))"
+                    "(\(fn) \(renderExpr(args[0].expression, dialect: dialect, asProp: false)) \(renderExpr(args[1].expression, dialect: dialect, asProp: false)))"
             }
             if callee == "old", let first = args.first { return "old_\(first.expression.trimmedDescription)" }
         }
         if let infix = expr.as(InfixOperatorExprSyntax.self) {
             let op = infix.operator.trimmedDescription
             if op == "&&" || op == "||" {
-                let l = renderLean(infix.leftOperand, asProp: asProp)
-                let r = renderLean(infix.rightOperand, asProp: asProp)
-                return "(\(l) \(asProp ? (op == "&&" ? "∧" : "∨") : op) \(r))"
+                let l = renderExpr(infix.leftOperand, dialect: dialect, asProp: asProp)
+                let r = renderExpr(infix.rightOperand, dialect: dialect, asProp: asProp)
+                let sym =
+                    if !asProp { op } else if dialect == .lean { op == "&&" ? "∧" : "∨" } else {
+                        op == "&&" ? "/\\" : "\\/"
+                    }
+                return "(\(l) \(sym) \(r))"
             }
-            let l = renderLean(infix.leftOperand, asProp: false)
-            let r = renderLean(infix.rightOperand, asProp: false)
-            if !asProp && ["<", "<=", ">", ">="].contains(op) {
+            let l = renderExpr(infix.leftOperand, dialect: dialect, asProp: false)
+            let r = renderExpr(infix.rightOperand, dialect: dialect, asProp: false)
+            if dialect == .lean && !asProp && ["<", "<=", ">", ">="].contains(op) {
                 let propOp = op == "<=" ? "≤" : (op == ">=" ? "≥" : op)
                 return "(decide (\(l) \(propOp) \(r)))"
             }
-            let leanOp: String =
-                switch op {
-                case "==": asProp ? "=" : "=="
-                case "!=": asProp ? "≠" : "!="
-                case "<=": "≤"
-                case ">=": "≥"
-                case "&+": "+"
-                case "&-": "-"
-                case "&*": "*"
-                case "&": "&&&"
-                case "|": "|||"
-                case "^": "^^^"
-                case "&<<", "<<": "<<<"
-                case "&>>", ">>": ">>>"
-                default: op
-                }
-            return "(\(l) \(leanOp) \(r))"
+            return "(\(l) \(mapOperator(op, dialect: dialect, asProp: asProp)) \(r))"
         }
-        if asProp, expr.is(DeclReferenceExprSyntax.self) {
+        if dialect == .lean && asProp && expr.is(DeclReferenceExprSyntax.self) {
             return "(\(expr.trimmedDescription) = true)"
         }
         return expr.trimmedDescription
     }
 
-    static func lowerSwiftExprToRocq(_ source: String, asProp: Bool) -> String {
-        let parsed = Parser.parse(source: source)
-        guard parsed.statements.count == 1, case .expr(let expr) = parsed.statements.first?.item else { return source }
-        return renderRocq(BitVecVCGen.foldOperators(expr), asProp: asProp)
-    }
-
-    static func renderRocq(_ expr: ExprSyntax, asProp: Bool) -> String {
-        if let tuple = expr.as(TupleExprSyntax.self), tuple.elements.count == 1,
-            let inner = tuple.elements.first?.expression
-        {
-            return "(\(renderRocq(inner, asProp: asProp)))"
+    private static func mapOperator(_ op: String, dialect: Dialect, asProp: Bool) -> String {
+        switch (dialect, op) {
+        case (.lean, "=="): asProp ? "=" : "=="
+        case (.lean, "!="): asProp ? "≠" : "!="
+        case (.lean, "<="): "≤"
+        case (.lean, ">="): "≥"
+        case (.lean, "&+"): "+"
+        case (.lean, "&-"): "-"
+        case (.lean, "&*"): "*"
+        case (.lean, "&"): "&&&"
+        case (.lean, "|"): "|||"
+        case (.lean, "^"): "^^^"
+        case (.lean, "&<<"), (.lean, "<<"): "<<<"
+        case (.lean, "&>>"), (.lean, ">>"): ">>>"
+        case (.rocq, "=="): "="
+        case (.rocq, "!="): "<>"
+        case (.rocq, "&+"): "+"
+        case (.rocq, "&-"): "-"
+        case (.rocq, "&*"): "*"
+        default: op
         }
-        if let prefix = expr.as(PrefixOperatorExprSyntax.self) {
-            let op = prefix.operator.text
-            let inner = renderRocq(prefix.expression, asProp: op == "!" ? asProp : false)
-            if op == "!" { return asProp ? "(~ \(inner))" : "(negb \(inner))" }
-            return "(\(op)\(inner))"
-        }
-        if let call = expr.as(FunctionCallExprSyntax.self) {
-            let callee = call.calledExpression.trimmedDescription
-            let args = Array(call.arguments)
-            if callee == "implies", args.count == 2 {
-                return
-                    "(\(renderRocq(args[0].expression, asProp: true)) -> \(renderRocq(args[1].expression, asProp: true)))"
-            }
-            if (callee == "min" || callee == "max"), args.count == 2 {
-                return
-                    "(Z.\(callee) \(renderRocq(args[0].expression, asProp: false)) \(renderRocq(args[1].expression, asProp: false)))"
-            }
-            if callee == "old", let first = args.first { return "old_\(first.expression.trimmedDescription)" }
-        }
-        if let infix = expr.as(InfixOperatorExprSyntax.self) {
-            let op = infix.operator.trimmedDescription
-            if op == "&&" || op == "||" {
-                let l = renderRocq(infix.leftOperand, asProp: asProp)
-                let r = renderRocq(infix.rightOperand, asProp: asProp)
-                return "(\(l) \(asProp ? (op == "&&" ? "/\\" : "\\/") : op) \(r))"
-            }
-            let l = renderRocq(infix.leftOperand, asProp: false)
-            let r = renderRocq(infix.rightOperand, asProp: false)
-            let rocqOp: String =
-                switch op {
-                case "==": "="
-                case "!=": "<>"
-                case "&+": "+"
-                case "&-": "-"
-                case "&*": "*"
-                default: op
-                }
-            return "(\(l) \(rocqOp) \(r))"
-        }
-        return expr.trimmedDescription
     }
 
     private static func sampleExpr(for type: SpecType) -> String {
@@ -256,7 +206,7 @@ extension SpecLowering {
         case .bool: "(rng.next() & 1) == 0"
         case .int(let bits, let signed):
             signed ? "Int\(bits)(truncatingIfNeeded: rng.next())" : "UInt\(bits)(truncatingIfNeeded: rng.next())"
-        case .void: "()"
+        default: "()"
         }
     }
 }

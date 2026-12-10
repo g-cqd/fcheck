@@ -208,14 +208,7 @@ struct Proofs: AsyncParsableCommand {
         let lockPath = base + "/" + ProofLock.fileName
         if writeLock {
             let lock = ProofCheck.lock(annotations: annotations, facts: facts)
-            var encoder = AemiJSON.JSONEncoder()
-            encoder.prettyPrinted = true
-            encoder.options.keyOrder = .sorted
-            do {
-                try encoder.encode(lock).write(to: URL(fileURLWithPath: lockPath), options: .atomic)
-            } catch {
-                fail("cannot write \(lockPath): \(error)", status: .outputFailure)
-            }
+            writeJSON(lock, to: lockPath, label: "lock")
             let declCount = lock.declarations?.count ?? 0
             note(
                 "fcheck: recorded \(lock.statements.count) statement(s) and \(declCount) declaration(s) in \(lockPath)"
@@ -241,14 +234,7 @@ struct Proofs: AsyncParsableCommand {
                 findings: findings,
                 rootPath: base
             )
-            var encoder = AemiJSON.JSONEncoder()
-            encoder.prettyPrinted = true
-            encoder.options.keyOrder = .sorted
-            do {
-                try encoder.encode(receiptValue).write(to: URL(fileURLWithPath: receiptPath), options: .atomic)
-            } catch {
-                fail("cannot write receipt \(receiptPath): \(error)", status: .outputFailure)
-            }
+            writeJSON(receiptValue, to: receiptPath, label: "receipt")
             note("fcheck: wrote verification receipt (\(receiptValue.status.rawValue)) to \(receiptPath)")
         }
         report(findings, annotations: annotations)
@@ -324,32 +310,27 @@ struct Proofs: AsyncParsableCommand {
         return RocqNames.facts(modules: modules)
     }
 
+    private func writeJSON<T: Encodable>(_ value: T, to path: String, label: String) {
+        do {
+            try ProofCLISupport.encodePrettyJSON(value).write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            fail("cannot write \(label) \(path): \(error)", status: .outputFailure)
+        }
+    }
+
     private func runSMTSolver(
         _ solver: String,
         file: String,
         timeout: Duration
     ) async throws -> (status: Int32, output: String) {
-        let seconds = max(1, Int(timeout.components.seconds))
-        let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", file] : [file]
-        let environment = BoundedProcess.environment(
-            .scrubbedAdding([]),
-            source: ProcessInfo.processInfo.environment
-        )
         do {
-            let result = try await BoundedProcess.run(
-                "/usr/bin/env",
-                [solver] + args,
-                directory: FileManager.default.currentDirectoryPath,
-                environment: environment,
-                timeout: timeout,
-                outputLimit: Self.outputLimit
-            )
-            let combined =
-                result.standardOutputText.isEmpty ? result.standardErrorText : result.standardOutputText
-            return (result.exitStatus, combined)
-        } catch .timedOut(_, let after) {
-            return (124, "timed out after \(after)")
-        } catch .cancelled {
+            switch try await ProofCLISupport.runSMTSolver(solver, file: file, timeout: timeout) {
+            case .completed(let status, let stdout, let stderr):
+                return (status, stdout.isEmpty ? stderr : stdout)
+            case .timedOut(let after):
+                return (124, "timed out after \(after)")
+            }
+        } catch is CancellationError {
             throw CancellationError()
         } catch {
             fail("cannot run SMT solver `\(solver)`: \(error)", status: .internalFailure)

@@ -1,16 +1,32 @@
 public import SwiftSyntax
 
-/// Fixed-width scalar types supported in Profile v1 formal verification.
-///
-/// Any type outside this closed set fails closed rather than being silently approximated.
-public enum SpecType: Equatable, Hashable, Sendable, Codable {
+/// Verification types supported in Profile v1+ formal verification (fail-closed outside this set).
+public indirect enum SpecType: Equatable, Hashable, Sendable {
     case bool
     case int(bits: Int, signed: Bool)
     case void
+    /// Contiguous sequence/buffer (`Span<T>`, `MutableSpan<T>`, `[T]`, `InlineArray<N, T>`).
+    case slice(element: SpecType, fixedCount: Int?)
+    /// Flat value `struct` whose stored properties are scalar `SpecType`s.
+    case record(String)
 
-    /// Parses a Swift standard library scalar type spelling (`Int`/`UInt` map to 64-bit).
-    public static func parse(_ spelling: String) -> Self? {
-        switch spelling.trimmingSpaces() {
+    /// Parses a Swift type spelling into a `SpecType` (`Int`/`UInt` map to 64-bit).
+    public static func parse(_ spelling: String, knownStructs: Set<String> = []) -> Self? {
+        let s = trimSpaces(spelling)
+        if let scalar = parseScalar(s) { return scalar }
+        if s.hasPrefix("[") && s.hasSuffix("]") && !s.contains(":") {
+            let inner = String(s.dropFirst().dropLast())
+            if let elem = parseScalar(trimSpaces(inner)), elem != .void {
+                return .slice(element: elem, fixedCount: nil)
+            }
+        }
+        if let generic = parseGenericSlice(s) { return generic }
+        if knownStructs.contains(s) { return .record(s) }
+        return nil
+    }
+
+    private static func parseScalar(_ s: String) -> Self? {
+        switch s {
         case "Bool": .bool
         case "Int", "Int64": .int(bits: 64, signed: true)
         case "Int32": .int(bits: 32, signed: true)
@@ -25,20 +41,48 @@ public enum SpecType: Equatable, Hashable, Sendable, Codable {
         }
     }
 
+    private static func parseGenericSlice(_ s: String) -> Self? {
+        guard let lt = s.firstIndex(of: "<"), s.hasSuffix(">") else { return nil }
+        let base = trimSpaces(String(s[..<lt]))
+        let argsRaw = String(s[s.index(after: lt)..<s.index(before: s.endIndex)])
+        let args = argsRaw.split(separator: ",").map { trimSpaces(String($0)) }
+        switch base {
+        case "Span", "MutableSpan", "Array", "UnsafeBufferPointer", "UnsafeMutableBufferPointer":
+            guard args.count == 1, let elem = parseScalar(args[0]), elem != .void else { return nil }
+            return .slice(element: elem, fixedCount: nil)
+        case "InlineArray":
+            guard args.count == 2, let count = Int(args[0]), count >= 0,
+                let elem = parseScalar(args[1]), elem != .void
+            else { return nil }
+            return .slice(element: elem, fixedCount: count)
+        default:
+            return nil
+        }
+    }
+
+    public var isScalar: Bool {
+        switch self {
+        case .bool, .int, .void: true
+        case .slice, .record: false
+        }
+    }
+
     public var smtSort: String {
         switch self {
-        case .bool: "Bool"
+        case .bool, .void: "Bool"
         case .int(let bits, _): "(_ BitVec \(bits))"
-        case .void: "Bool"
+        case .slice(let elem, _): "(Array (_ BitVec 64) \(elem.smtSort))"
+        case .record(let name): name
         }
     }
 
     public var leanType: String {
         switch self {
         case .bool: "Bool"
-        case .int(let bits, let signed):
-            signed ? "Int\(bits)" : "UInt\(bits)"
+        case .int(let bits, let signed): signed ? "Int\(bits)" : "UInt\(bits)"
         case .void: "Unit"
+        case .slice(let elem, _): "Array \(elem.leanType)"
+        case .record(let name): name
         }
     }
 
@@ -47,20 +91,24 @@ public enum SpecType: Equatable, Hashable, Sendable, Codable {
         case .bool: "bool"
         case .int: "Z"
         case .void: "unit"
+        case .slice(let elem, _): "list \(elem.rocqType)"
+        case .record(let name): name
         }
     }
 
     public var swiftType: String {
         switch self {
         case .bool: "Bool"
-        case .int(let bits, let signed):
-            signed ? "Int\(bits)" : "UInt\(bits)"
+        case .int(let bits, let signed): signed ? "Int\(bits)" : "UInt\(bits)"
         case .void: "Void"
+        case .slice(let elem, let fixed):
+            fixed.map { "InlineArray<\($0), \(elem.swiftType)>" } ?? "[\(elem.swiftType)]"
+        case .record(let name): name
         }
     }
 }
 
-/// One parameter of a `@Spec`-annotated function.
+/// One parameter of a `@Spec`-annotated function or initializer.
 public struct SpecParameter: Equatable, Sendable {
     public var label: String
     public var name: String
@@ -77,14 +125,51 @@ public struct SpecParameter: Equatable, Sendable {
     }
 }
 
-/// A Swift function annotated with `@Spec(...)`, extracted from syntax.
+/// A flat value `struct` whose stored properties are scalar `SpecType`s, together with its `@Invariant`s.
+public struct StructSpec: Equatable, Sendable {
+    public struct Field: Equatable, Sendable {
+        public var name: String
+        public var typeSpelling: String
+        public var type: SpecType
+
+        public init(name: String, typeSpelling: String, type: SpecType) {
+            self.name = name
+            self.typeSpelling = typeSpelling
+            self.type = type
+        }
+    }
+
+    public var name: String
+    public var fields: [Field]
+    public var invariants: [String]
+    public var path: String
+    public var line: Int
+
+    public init(name: String, fields: [Field], invariants: [String], path: String, line: Int) {
+        self.name = name
+        self.fields = fields
+        self.invariants = invariants
+        self.path = path
+        self.line = line
+    }
+}
+
+/// A Swift function, method, or initializer annotated with `@Spec` / `@fc:spec` or `@Pure`.
 public struct FunctionContract: Sendable {
+    public enum MemberKind: String, Sendable, Equatable {
+        case freeOrStatic
+        case instanceMethod
+        case mutatingMethod
+        case initializer
+    }
+
     public var name: String
     public var qualifiedName: String
+    public var enclosingType: String?
+    public var memberKind: MemberKind
     public var path: String
     public var line: Int
     public var column: Int
-    public var isStaticOrTopLevel: Bool
     public var parameters: [SpecParameter]
     public var returnTypeSpelling: String
     public var returnType: SpecType?
@@ -95,16 +180,20 @@ public struct FunctionContract: Sendable {
     public var mayDiverge: Bool
     public var mayThrow: Bool
     public var isPure: Bool
+    public var hasExplicitSpec: Bool
     public var body: CodeBlockSyntax?
     public var codeFingerprint: String
+
+    public var isStaticOrTopLevel: Bool { memberKind == .freeOrStatic }
 
     public init(
         name: String,
         qualifiedName: String,
+        enclosingType: String? = nil,
+        memberKind: MemberKind = .freeOrStatic,
         path: String,
         line: Int,
         column: Int,
-        isStaticOrTopLevel: Bool = true,
         parameters: [SpecParameter],
         returnTypeSpelling: String,
         returnType: SpecType?,
@@ -115,15 +204,17 @@ public struct FunctionContract: Sendable {
         mayDiverge: Bool,
         mayThrow: Bool,
         isPure: Bool,
+        hasExplicitSpec: Bool = true,
         body: CodeBlockSyntax?,
         codeFingerprint: String
     ) {
         self.name = name
         self.qualifiedName = qualifiedName
+        self.enclosingType = enclosingType
+        self.memberKind = memberKind
         self.path = path
         self.line = line
         self.column = column
-        self.isStaticOrTopLevel = isStaticOrTopLevel
         self.parameters = parameters
         self.returnTypeSpelling = returnTypeSpelling
         self.returnType = returnType
@@ -134,14 +225,39 @@ public struct FunctionContract: Sendable {
         self.mayDiverge = mayDiverge
         self.mayThrow = mayThrow
         self.isPure = isPure
+        self.hasExplicitSpec = hasExplicitSpec
         self.body = body
         self.codeFingerprint = codeFingerprint
     }
 }
 
-private extension String {
-    func trimmingSpaces() -> String {
-        let start = drop(while: \.isWhitespace)
-        return String(start.reversed().drop(while: \.isWhitespace).reversed())
+/// Corpus-wide index of `@Spec` / `@Pure` callables and value `struct` definitions for modular verification.
+public struct VerificationCatalog: Sendable {
+    public var contracts: [FunctionContract]
+    public var structs: [String: StructSpec]
+
+    public init(contracts: [FunctionContract] = [], structs: [StructSpec] = []) {
+        self.contracts = contracts
+        var byName: [String: StructSpec] = [:]
+        for s in structs { byName[s.name] = s }
+        self.structs = byName
     }
+
+    public func lookup(callee: String, arity: Int, enclosingType: String? = nil) -> FunctionContract? {
+        if let enclosing = enclosingType,
+            let exact = contracts.first(where: {
+                $0.enclosingType == enclosing && $0.name == callee && $0.parameters.count == arity
+            })
+        {
+            return exact
+        }
+        return contracts.first {
+            ($0.name == callee || $0.qualifiedName.hasPrefix("\(callee)(")) && $0.parameters.count == arity
+        }
+    }
+}
+
+func trimSpaces(_ text: String) -> String {
+    let start = text.drop(while: \.isWhitespace)
+    return String(start.reversed().drop(while: \.isWhitespace).reversed())
 }
