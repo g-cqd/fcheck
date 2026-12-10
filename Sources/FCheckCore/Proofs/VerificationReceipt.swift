@@ -140,10 +140,12 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         ]
         for prover in provers {
             switch prover.mode {
-            case "kernel":
+            case "kernel", "independent-kernel":
                 assumptions.append("\(prover.prover) proof kernel (\(prover.toolchain ?? "unpinned"))")
             case "solver":
                 assumptions.append("\(prover.prover) SMT solver (\(prover.toolchain ?? "PATH"))")
+            case "model-checker":
+                assumptions.append("\(prover.prover) explicit-state model checker (\(prover.toolchain ?? "PATH"))")
             default:
                 assumptions.append(
                     "\(prover.prover) checked in syntax-only mode (external model/prover execution not verified by fcheck)"

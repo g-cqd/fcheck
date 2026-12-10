@@ -29,18 +29,16 @@ enum ProofCLISupport {
         case timedOut(Duration)
     }
 
-    static func runSMTSolver(
-        _ solver: String,
-        file: String,
+    static func runCommand(
+        _ command: String,
+        arguments: [String],
         timeout: Duration
     ) async throws -> SolverRunResult {
-        let seconds = max(1, Int(timeout.components.seconds))
-        let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", file] : [file]
         let env = BoundedProcess.environment(.scrubbedAdding([]), source: ProcessInfo.processInfo.environment)
         do {
             let result = try await BoundedProcess.run(
                 "/usr/bin/env",
-                [solver] + args,
+                [command] + arguments,
                 directory: FileManager.default.currentDirectoryPath,
                 environment: env,
                 timeout: timeout,
@@ -56,5 +54,15 @@ enum ProofCLISupport {
         } catch .cancelled {
             throw CancellationError()
         }
+    }
+
+    static func runSMTSolver(
+        _ solver: String,
+        file: String,
+        timeout: Duration
+    ) async throws -> SolverRunResult {
+        let seconds = max(1, Int(timeout.components.seconds))
+        let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", file] : [file]
+        return try await runCommand(solver, arguments: args, timeout: timeout)
     }
 }

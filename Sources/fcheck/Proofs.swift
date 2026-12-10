@@ -54,6 +54,17 @@ struct Proofs: AsyncParsableCommand {
     @Flag(help: "Run the configured SMT solver (default: z3) on cited .smt2 specifications.")
     var verifySmt = false
 
+    @Flag(help: "Run AemiFormal's pure-Swift TLA+ model checker (`aemiformal tlc`) on .tla + .cfg pairs.")
+    var verifyTla = false
+
+    @Option(
+        help: ArgumentHelp(
+            "Independently replay a Lean 4 `lean4export` file via `aemiformal lean-check`.",
+            valueName: "file"
+        )
+    )
+    var verifyLeanExport: String?
+
     @Option(help: ArgumentHelp("Write an auditable JSON verification receipt to this file.", valueName: "file"))
     var receipt: String?
 
@@ -129,11 +140,39 @@ struct Proofs: AsyncParsableCommand {
         if let tla = proofs.tla {
             let tlaFactMap = Self.tlaFacts(tla, base: base)
             facts["tla"] = tlaFactMap
+            if verifyTla || (tla.verify == true) {
+                let (passed, tlaFindings) = try await verifyTLA(tla, base: base)
+                extraFindings += tlaFindings
+                proverSummaries.append(
+                    .init(
+                        prover: "tla",
+                        mode: "model-checker",
+                        toolchain: tla.checker ?? "aemiformal",
+                        statementsChecked: tlaFactMap.declarations.count,
+                        solverChecksPassed: passed
+                    )
+                )
+            } else {
+                proverSummaries.append(
+                    .init(
+                        prover: "tla",
+                        mode: "syntax",
+                        statementsChecked: tlaFactMap.declarations.count
+                    )
+                )
+            }
+        }
+        if let exportPath = verifyLeanExport {
+            let resolved = Self.confined(exportPath, base: base, key: "--verify-lean-export")
+            let replayFindings = try await verifyLeanExportFile(resolved, allowedAxioms: proofs.axioms)
+            extraFindings += replayFindings
             proverSummaries.append(
                 .init(
-                    prover: "tla",
-                    mode: "syntax",
-                    statementsChecked: tlaFactMap.declarations.count
+                    prover: "lean-replay",
+                    mode: "independent-kernel",
+                    toolchain: "aemiformal",
+                    statementsChecked: 1,
+                    solverChecksPassed: replayFindings.isEmpty ? 1 : 0
                 )
             )
         }
@@ -315,6 +354,101 @@ struct Proofs: AsyncParsableCommand {
             try ProofCLISupport.encodePrettyJSON(value).write(to: URL(fileURLWithPath: path), options: .atomic)
         } catch {
             fail("cannot write \(label) \(path): \(error)", status: .outputFailure)
+        }
+    }
+
+    private func verifyTLA(
+        _ tla: ProofConfiguration.TLA,
+        base: String
+    ) async throws -> (passed: Int, findings: [ProofFinding]) {
+        let checker = tla.checker ?? "aemiformal"
+        guard !checker.contains("/"), !checker.isEmpty else {
+            fail("proofs.tla.checker must be a command name on PATH, not a path: \(checker)", status: .badConfiguration)
+        }
+        let tlaFiles = Self.readProofFiles(paths: tla.paths, extensions: [".tla"], base: base, key: "proofs.tla.paths")
+        var passed = 0
+        var findings: [ProofFinding] = []
+        let workers = max(1, tla.workers ?? 2)
+
+        for (file, _) in tlaFiles {
+            let stemPath = String(file.dropLast(4))
+            let stem = URL(fileURLWithPath: stemPath).lastPathComponent
+            let mainCfg = stemPath + ".cfg"
+            if FileManager.default.fileExists(atPath: mainCfg) {
+                var args = ["tlc", file, mainCfg, "--workers", "\(workers)", "--json"]
+                if tla.noDeadlock == true { args.append("--no-deadlock") }
+                let outcome = try await runChecker(checker, arguments: args, timeout: tla.timeout)
+                if outcome.status == 0 {
+                    passed += 1
+                } else {
+                    findings.append(
+                        ProofFinding(
+                            rule: .proofSolverFailed,
+                            message: "tla:\(stem) failed \(checker) model check: \(outcome.output)",
+                            path: file,
+                            line: 1,
+                            column: 1
+                        )
+                    )
+                }
+            }
+            let buggyCfg = stemPath + ".buggy.cfg"
+            if FileManager.default.fileExists(atPath: buggyCfg) {
+                var args = ["tlc", file, buggyCfg, "--workers", "\(workers)", "--json"]
+                if tla.noDeadlock == true { args.append("--no-deadlock") }
+                let outcome = try await runChecker(checker, arguments: args, timeout: tla.timeout)
+                if outcome.status == 0 {
+                    findings.append(
+                        ProofFinding(
+                            rule: .proofSolverFailed,
+                            message: "tla:\(stem) buggy control \(buggyCfg) unexpectedly passed (must fail)",
+                            path: buggyCfg,
+                            line: 1,
+                            column: 1
+                        )
+                    )
+                } else {
+                    passed += 1
+                }
+            }
+        }
+        return (passed, findings)
+    }
+
+    private func verifyLeanExportFile(_ path: String, allowedAxioms: [String]) async throws -> [ProofFinding] {
+        var args = ["lean-check", path, "--json"]
+        for ax in allowedAxioms where ax != "sorryAx" {
+            args += ["--allow-axiom", ax]
+        }
+        let outcome = try await runChecker("aemiformal", arguments: args, timeout: .seconds(120))
+        if outcome.status == 0 { return [] }
+        return [
+            ProofFinding(
+                rule: .proofSolverFailed,
+                message: "independent Lean kernel replay failed: \(outcome.output)",
+                path: path,
+                line: 1,
+                column: 1
+            )
+        ]
+    }
+
+    private func runChecker(
+        _ command: String,
+        arguments: [String],
+        timeout: Duration
+    ) async throws -> (status: Int32, output: String) {
+        do {
+            switch try await ProofCLISupport.runCommand(command, arguments: arguments, timeout: timeout) {
+            case .completed(let status, let stdout, let stderr):
+                return (status, stdout.isEmpty ? stderr : stdout)
+            case .timedOut(let after):
+                return (124, "timed out after \(after)")
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            fail("cannot run `\(command)`: \(error)", status: .internalFailure)
         }
     }
 

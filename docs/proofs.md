@@ -31,6 +31,7 @@ func safeDivide(_ a: Int64, by b: Int64) -> Int64 {
 ```sh
 fcheck proofs Sources Tests --strict                      # verify citations, axioms, and bidirectional drift lock
 fcheck proofs Sources --verify-smt --receipt receipt.json # also execute Z3 and emit a TCB verification receipt
+fcheck proofs Sources --verify-tla --verify-lean-export Proofs/export.txt # run AemiFormal TLC & Lean kernel replay
 fcheck proofs Sources --write-lock                        # record statement and Swift AST fingerprints
 fcheck verify Sources                                     # prove @Spec trap-freedom, loops, and postconditions with Z3
 fcheck verify Sources --emit-lean-project Proofs/lean --module-name Spec --check-generated
@@ -78,6 +79,11 @@ Under `proofs` in `.fcheck.json`:
 | `lean.environment` | Variables passed to `lake` beyond `PATH`, `HOME`, the locale, `TMPDIR`, `TERM` and `ELAN_HOME`. |
 | `rocq.paths` | Directories (their `.v` files) or `.v` files; indexes statements and flags `Admitted.` and `Axiom`. |
 | `tla.paths` | Directories (their `.tla` and `.cfg` files) or `.tla` files. |
+| `tla.checker` | Pure-Swift TLA+ checker command on `PATH` (default `aemiformal`); never a path. |
+| `tla.verify` | When `true` (or with `--verify-tla`), runs `aemiformal tlc` on `.tla` + `.cfg` pairs and requires `.buggy.cfg` controls to fail. |
+| `tla.workers` | Worker count passed to `aemiformal tlc --workers` (default `2`). |
+| `tla.noDeadlock` | Pass `--no-deadlock` for terminating models (matching TLC `-deadlock`). |
+| `tla.timeoutSeconds` | Per-model checker deadline in seconds (default `60`). |
 | `smt2.paths` | Directories (their `.smt2` files) or `.smt2` files. |
 | `smt2.solver` | Solver command on `PATH` (default `z3`); never a path. |
 | `smt2.verify` | When `true` (or with `--verify-smt`), runs the SMT solver and checks `; expect:` / non-vacuity verdicts. |

@@ -96,14 +96,59 @@ public struct ProofConfiguration: Codable, Sendable, Equatable {
         /// Directories or `.tla` files, relative to the configuration file; each directory's `.tla` and `.cfg` files
         /// are read.
         public var paths: [String]
+        /// Optional pure-Swift TLA+ checker command on `PATH` (default `aemiformal`).
+        public var checker: String?
+        /// Whether `fcheck proofs` executes the TLA+ model checker on `.tla` + `.cfg` pairs (default false).
+        public var verify: Bool?
+        /// Parallel worker count for `aemiformal tlc` (default 2).
+        public var workers: Int?
+        /// Whether to disable deadlock checking (matching TLC `-deadlock`).
+        public var noDeadlock: Bool?
+        /// Per-model timeout in seconds (default 60).
+        public var timeoutSeconds: Int?
 
-        public init(paths: [String]) { self.paths = paths }
+        public var timeout: Duration { .seconds(max(1, timeoutSeconds ?? 60)) }
 
-        private enum CodingKeys: String, CodingKey, CaseIterable { case paths }
+        public init(
+            paths: [String],
+            checker: String? = nil,
+            verify: Bool? = nil,
+            workers: Int? = nil,
+            noDeadlock: Bool? = nil,
+            timeoutSeconds: Int? = nil
+        ) {
+            self.paths = paths
+            self.checker = checker
+            self.verify = verify
+            self.workers = workers
+            self.noDeadlock = noDeadlock
+            self.timeoutSeconds = timeoutSeconds
+        }
+
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case paths, checker, verify, workers, noDeadlock, timeoutSeconds
+        }
+
+        private struct Fields: Decodable {
+            var paths: [String]
+            var checker: String?
+            var verify: Bool?
+            var workers: Int?
+            var noDeadlock: Bool?
+            var timeoutSeconds: Int?
+        }
 
         public init(from decoder: any Decoder) throws {
             try UnknownKeys.reject(in: decoder, known: CodingKeys.allCases.map(\.rawValue), within: "proofs.tla")
-            paths = try decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .paths)
+            let fields = try Fields(from: decoder)
+            self.init(
+                paths: fields.paths,
+                checker: fields.checker,
+                verify: fields.verify,
+                workers: fields.workers,
+                noDeadlock: fields.noDeadlock,
+                timeoutSeconds: fields.timeoutSeconds
+            )
         }
     }
 

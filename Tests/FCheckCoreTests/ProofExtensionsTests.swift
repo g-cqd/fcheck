@@ -185,5 +185,31 @@ import Testing
             findings: []
         )
         #expect(tainted.status == .tainted)
+
+        let modelAndReplay = VerificationReceipt.make(
+            annotations: [ann],
+            configuration: cfg,
+            facts: facts,
+            provers: [
+                .init(
+                    prover: "tla",
+                    mode: "model-checker",
+                    toolchain: "aemiformal",
+                    statementsChecked: 2,
+                    solverChecksPassed: 2
+                ),
+                .init(
+                    prover: "lean-replay",
+                    mode: "independent-kernel",
+                    toolchain: "aemiformal",
+                    statementsChecked: 1,
+                    solverChecksPassed: 1
+                ),
+            ],
+            findings: []
+        )
+        #expect(modelAndReplay.status == .verified)
+        #expect(modelAndReplay.tcbAssumptions.contains { $0.contains("model checker") })
+        #expect(modelAndReplay.tcbAssumptions.contains { $0.contains("proof kernel") })
     }
 }
