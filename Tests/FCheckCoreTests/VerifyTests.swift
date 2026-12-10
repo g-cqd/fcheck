@@ -458,4 +458,22 @@ import Testing
             _ = try BitVecVCGen.generate(for: try #require(tooDeep.contracts.first))
         }
     }
+
+    @Test func `zero-dependency @fc:spec comment contracts verify identically to @Spec macros`() throws {
+        let outcomes = try Self.verifyAll(
+            """
+            /// @fc:spec requires: lo >= 0
+            /// @fc:spec requires: lo <= hi
+            /// @fc:spec ensures: result >= lo
+            /// @fc:spec ensures: result <= hi
+            func midpoint(_ lo: Int64, _ hi: Int64) -> Int64 {
+                lo + ((hi - lo) >> 1)
+            }
+            """
+        )
+        #expect(outcomes.count >= 4)
+        for (ob, verdict, raw) in outcomes {
+            #expect(verdict == ob.expected, "comment-spec \(ob.id) failed: \(raw)")
+        }
+    }
 }

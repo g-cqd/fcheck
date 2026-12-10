@@ -72,16 +72,17 @@ public struct SpecScan: Sendable {
                     isPure = true
                 }
             }
-            guard let specAttr else { return .skipChildren }
+            let commentClauses = Self.extractCommentSpec(on: node)
+            guard specAttr != nil || commentClauses.present else { return .skipChildren }
 
-            var requires: [String] = []
-            var ensures: [String] = []
-            var decreases: String?
-            var mayTrap = false
-            var mayDiverge = false
-            var mayThrow = false
+            var requires = commentClauses.requires
+            var ensures = commentClauses.ensures
+            var decreases = commentClauses.decreases
+            var mayTrap = commentClauses.mayTrap
+            var mayDiverge = commentClauses.mayDiverge
+            var mayThrow = commentClauses.mayThrow
 
-            if case .argumentList(let args) = specAttr.arguments {
+            if let specAttr, case .argumentList(let args) = specAttr.arguments {
                 for arg in args {
                     let label = arg.label?.text ?? ""
                     switch label {
@@ -129,7 +130,8 @@ public struct SpecScan: Sendable {
             let labels = params.map { "\($0.label):" }.joined()
             let ownName = "\(node.name.text)(\(labels))"
             let qualified = (scope + [ownName]).joined(separator: ".")
-            let loc = converter.location(for: specAttr.positionAfterSkippingLeadingTrivia)
+            let anchorPos = specAttr?.positionAfterSkippingLeadingTrivia ?? node.positionAfterSkippingLeadingTrivia
+            let loc = converter.location(for: anchorPos)
             contracts.append(
                 FunctionContract(
                     name: node.name.text,
@@ -153,6 +155,56 @@ public struct SpecScan: Sendable {
                 )
             )
             return .skipChildren
+        }
+
+        private struct CommentSpec {
+            var present = false
+            var requires: [String] = []
+            var ensures: [String] = []
+            var decreases: String?
+            var mayTrap = false
+            var mayDiverge = false
+            var mayThrow = false
+        }
+
+        /// Parses zero-dependency `/// @fc:spec <requires|ensures|decreases|effects> <expr>` comments
+        /// directly attached to a function declaration.
+        private static func extractCommentSpec(on node: FunctionDeclSyntax) -> CommentSpec {
+            var spec = CommentSpec()
+            for piece in node.leadingTrivia {
+                let raw: String
+                switch piece {
+                case .lineComment(let text), .docLineComment(let text): raw = text
+                default: continue
+                }
+                let trimmed = raw.drop(while: { $0 == "/" || $0 == " " || $0 == "\t" })
+                let body: Substring
+                if trimmed.hasPrefix("@fc:spec") {
+                    body = trimmed.dropFirst(8)
+                } else if trimmed.hasPrefix("@fcheck:spec") {
+                    body = trimmed.dropFirst(12)
+                } else {
+                    continue
+                }
+                spec.present = true
+                let rest = body.drop(while: { $0 == " " || $0 == "\t" })
+                if rest.hasPrefix("requires:") {
+                    let clause = String(rest.dropFirst(9)).trimmingSpaces()
+                    if !clause.isEmpty { spec.requires.append(clause) }
+                } else if rest.hasPrefix("ensures:") {
+                    let clause = String(rest.dropFirst(8)).trimmingSpaces()
+                    if !clause.isEmpty { spec.ensures.append(clause) }
+                } else if rest.hasPrefix("decreases:") {
+                    let clause = String(rest.dropFirst(10)).trimmingSpaces()
+                    if !clause.isEmpty { spec.decreases = clause }
+                } else if rest.hasPrefix("effects:") {
+                    let clause = String(rest.dropFirst(8))
+                    if clause.contains("mayTrap") { spec.mayTrap = true }
+                    if clause.contains("mayDiverge") { spec.mayDiverge = true }
+                    if clause.contains("mayThrow") { spec.mayThrow = true }
+                }
+            }
+            return spec
         }
 
         private func collectInvariants(on attributes: AttributeListSyntax) {
@@ -190,5 +242,12 @@ public struct SpecScan: Sendable {
             }
             return out
         }
+    }
+}
+
+private extension String {
+    func trimmingSpaces() -> String {
+        let start = drop(while: \.isWhitespace)
+        return String(start.reversed().drop(while: \.isWhitespace).reversed())
     }
 }
