@@ -578,4 +578,29 @@ import Testing
         #expect(!checked.isTrapFreeInSIL)
         #expect(checked.trapSites == [.init(block: "bb0", message: "arithmetic overflow")])
     }
+
+    @Test func `in-process AemiFormal FormalSAT verifies every fcheck Proofs/smt contract without external z3`() throws
+    {
+        let smtDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "Proofs/smt")
+        let files = try FileManager.default.contentsOfDirectory(at: smtDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "smt2" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        #expect(files.count >= 12)
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let header = SMT2SpecHeader.parse(source)
+            let outcome = AemiFormalEngine.checkSMT(source: source)
+            #expect(outcome.passed, "\(file.lastPathComponent): \(outcome.detail)")
+            let verdict = SMT2Verdict.evaluate(output: outcome.output, exitStatus: 0, header: header)
+            if case .passed = verdict {
+                // verified natively in-process
+            } else {
+                Issue.record("\(file.lastPathComponent): \(verdict)")
+            }
+        }
+    }
 }

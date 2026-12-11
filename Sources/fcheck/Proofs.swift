@@ -191,7 +191,7 @@ struct Proofs: AsyncParsableCommand {
 
             let shouldRunSolver = verifySmt || (smt2.verify == true)
             if shouldRunSolver {
-                let solverName = smt2.solver ?? "z3"
+                let solverName = smt2.solver ?? "aemiformal"
                 guard !solverName.contains("/"), !solverName.isEmpty else {
                     fail(
                         "proofs.smt2.solver is a command name (looked up on PATH), not a path: \(solverName)",

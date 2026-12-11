@@ -1,6 +1,8 @@
 import AemiIO
 import AemiJSON
+import FCheckCore
 import ProcessSupport
+import SourceCorpus
 
 #if canImport(FoundationEssentials)
     import FoundationEssentials
@@ -61,6 +63,16 @@ enum ProofCLISupport {
         file: String,
         timeout: Duration
     ) async throws -> SolverRunResult {
+        if solver == "aemiformal" || solver == "builtin" || solver == "native" {
+            let bytes = try BoundedFileReader.read(path: file, cap: outputLimit)
+            let source = String(decoding: bytes, as: UTF8.self)
+            let outcome = AemiFormalEngine.checkSMT(source: source)
+            return .completed(
+                status: outcome.passed ? 0 : 1,
+                stdout: outcome.output,
+                stderr: outcome.passed ? "" : outcome.detail
+            )
+        }
         let seconds = max(1, Int(timeout.components.seconds))
         let args = solver == "z3" ? ["-smt2", "-T:\(seconds)", file] : [file]
         return try await runCommand(solver, arguments: args, timeout: timeout)

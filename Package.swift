@@ -26,7 +26,7 @@ let package = Package(
         .package(url: "https://github.com/g-cqd/Aemi.git", from: "0.1.5"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            from: "0.2.5"
+            from: "0.2.7"
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
@@ -34,7 +34,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
-            revision: "7b08bee3a005aede441bfda8fe6cfafc03093f83"
+            from: "0.2.1"
         ),
     ],
     targets: [
@@ -73,6 +73,7 @@ let package = Package(
                 .product(name: "AemiJSON", package: "AemiJSON"),
                 .product(name: "AemiText", package: "Aemi"),
                 .product(name: "FormalSupport", package: "AemiFormal"),
+                .product(name: "FormalSAT", package: "AemiFormal"),
                 .product(name: "LeanKernel", package: "AemiFormal"),
                 .product(name: "TLACore", package: "AemiFormal"),
                 .product(name: "TLC", package: "AemiFormal"),

@@ -25,8 +25,8 @@ struct Verify: AsyncParsableCommand {
     @Argument(help: "Swift files or directories to scan for @Spec contracts (default: current directory).")
     var paths: [String] = []
 
-    @Option(help: "SMT solver command on PATH (default: z3).")
-    var solver: String = "z3"
+    @Option(help: "SMT solver (`aemiformal` in-process default, or external command on PATH such as `z3` or `cvc5`).")
+    var solver: String = "aemiformal"
 
     @Option(help: "Per-obligation solver timeout in seconds (default: 30).")
     var timeoutSeconds: Int = 30

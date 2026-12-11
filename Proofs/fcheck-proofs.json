@@ -2,7 +2,7 @@
   "proofs": {
     "smt2": {
       "paths": ["smt"],
-      "solver": "z3",
+      "solver": "aemiformal",
       "verify": true
     },
     "require": [

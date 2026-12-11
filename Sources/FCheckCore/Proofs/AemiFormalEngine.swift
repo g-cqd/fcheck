@@ -1,12 +1,19 @@
+internal import FormalSAT
 internal import FormalSupport
 internal import LeanKernel
 internal import TLACore
 internal import TLC
 
-/// Direct in-process bridge to `AemiFormal`'s pure-Swift TLC model checker and independent
-/// Lean 4 CIC kernel checker (v3.0/v3.1 NDJSON + classic text exports), removing any runtime
-/// dependency on an external `aemiformal` binary on `PATH`.
+/// Direct in-process bridge to `AemiFormal`'s pure-Swift `FormalSAT` (`QF_BV` SMT-LIB2 solver),
+/// TLC model checker, and independent Lean 4 CIC kernel checker (v3.0/v3.1 NDJSON + `.olean` +
+/// classic text exports), removing any runtime dependency on external `z3` or `aemiformal` binaries.
 public enum AemiFormalEngine {
+    public struct SMTOutcome: Equatable, Sendable {
+        public let passed: Bool
+        public let output: String
+        public let detail: String
+    }
+
     public struct TLAOutcome: Equatable, Sendable {
         public let passed: Bool
         public let detail: String
@@ -20,6 +27,23 @@ public enum AemiFormalEngine {
         public let detail: String
         public let checkedDeclarations: Int
         public let exprNodes: Int
+    }
+
+    /// Runs `AemiFormal/FormalSAT` in-process on a `QF_BV` SMT-LIB2 script, producing Z3-compatible
+    /// per-query `sat` / `unsat` output lines (and `(model ...)` blocks for `(get-model)`) with
+    /// zero external process spawn.
+    public static func checkSMT(
+        source: String,
+        maxSteps: Int = 50_000_000,
+        maxNodes: Int = 5_000_000
+    ) -> SMTOutcome {
+        do {
+            var budget = Budget(maxSteps: max(1_000, maxSteps), maxNodes: max(1_000, maxNodes))
+            let (results, output) = try SMTSolver.runWithOutput(source: source, budget: &budget)
+            return SMTOutcome(passed: true, output: output, detail: "ok (\(results.count) query/queries)")
+        } catch {
+            return SMTOutcome(passed: false, output: "", detail: "\(error)")
+        }
     }
 
     /// Runs `AemiFormal/TLC` in-process on a TLA+ module and `.cfg` configuration (safety + liveness).
