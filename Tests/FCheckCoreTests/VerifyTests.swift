@@ -4,34 +4,9 @@ import SwiftParser
 import Testing
 
 @Suite struct VerifyTests {
-    private static func z3Path() -> String? {
-        ["/opt/homebrew/bin/z3", "/usr/local/bin/z3", "/usr/bin/z3"].first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-    }
-
-    private static var hasZ3: Bool { z3Path() != nil }
-
     private static func trimHorizontal(_ s: Substring) -> String {
         let start = s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" })
         return String(start.reversed().drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" }).reversed())
-    }
-
-    private static func runZ3(_ smt2: String) throws -> (status: Int32, output: String) {
-        let z3 = try #require(z3Path(), "z3 must be installed for SMT verification tests")
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("fcheck-test-\(UUID().uuidString).smt2")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        try Data(smt2.utf8).write(to: tmp)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: z3)
-        proc.arguments = ["-smt2", "-T:15", tmp.path]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        try proc.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        return (proc.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
     private static func verifyAll(
@@ -50,9 +25,10 @@ import Testing
         let unit = try BitVecVCGen.generate(for: chosen, catalog: catalog)
         var outcomes: [(ProofObligation, String, String)] = []
         for ob in unit.obligations {
-            let res = try runZ3(ob.smt2)
-            let first = res.output.split(whereSeparator: \.isNewline).first.map { trimHorizontal($0) } ?? ""
-            outcomes.append((ob, first, res.output))
+            let outcome = AemiFormalEngine.checkSMT(source: ob.smt2)
+            let raw = outcome.passed ? outcome.output : outcome.detail
+            let first = raw.split(whereSeparator: \.isNewline).first.map { trimHorizontal($0) } ?? ""
+            outcomes.append((ob, first, raw))
         }
         return outcomes
     }
@@ -75,7 +51,7 @@ import Testing
 
     // MARK: - Core Scalar, Overflow, Loop, and Precedence Proofs
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 proves safeDiv, bit-hack midpoint, clamp, inout old(x), and @fc:spec comments`() throws {
         let safeDiv = try Self.verifyAll(
             """
@@ -129,7 +105,7 @@ import Testing
         for (ob, verdict, raw) in commentSpec { #expect(verdict == ob.expected, "\(ob.id): \(raw)") }
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 catches Int64.min / -1, checked overflow, wrapping postcondition, and vacuous preconditions`() throws {
         let buggyDiv = try Self.verifyAll(
             """
@@ -167,7 +143,7 @@ import Testing
         #expect(try #require(vacuous.first { $0.ob.kind == .nonVacuity }).verdict == "unsat")
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 respects Swift operator precedence, if-expressions, guard, and inductive while loops`() throws {
         let prec = try Self.verifyAll(
             """
@@ -226,7 +202,7 @@ import Testing
 
     // MARK: - Track B: Modular @Pure / @Spec Calls, Struct @Invariant, and Span / InlineArray Bounds
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 verifies modular @Pure helper inlining and @Spec callee precondition + postcondition contracts`() throws {
         let source = """
             @Pure
@@ -259,7 +235,7 @@ import Testing
         #expect(preCheck.verdict == "sat", "missing caller guard must fail callee precondition")
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 verifies struct @Invariant establishment in init, preservation in mutating func, and struct params`()
         throws
     {
@@ -317,7 +293,7 @@ import Testing
         for (ob, verdict, raw) in paramRes { #expect(verdict == ob.expected, "intervalLength \(ob.id): \(raw)") }
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 verifies Span, InlineArray, and mutable array bounds-safety and functional stores in QF_ABV`() throws {
         let safeSpan = try Self.verifyAll(
             """
@@ -426,7 +402,7 @@ import Testing
         #expect(checks.contains("safeDiv(a, by: b)"))
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `CLI fcheck verify and fcheck proofs --verify-smt --receipt work end-to-end`() throws {
         let bin = try #require(Self.findFCheckBinary(), "fcheck binary must be built")
         let root = FileManager.default.temporaryDirectory
@@ -479,7 +455,7 @@ import Testing
         let configJSON = """
             {
               "proofs": {
-                "smt2": { "paths": ["Proofs/smt"], "solver": "z3", "verify": true },
+                "smt2": { "paths": ["Proofs/smt"], "solver": "aemiformal", "verify": true },
                 "require": ["smt2:orderedMid"]
               }
             }
@@ -507,7 +483,7 @@ import Testing
         #expect(checkStale.status == 1)
     }
 
-    @Test(.enabled(if: hasZ3))
+    @Test
     func `Z3 verifies integer truncatingIfNeeded, bitPattern, and checked narrowing range traps`() throws {
         // Exact SwissTable controlTag pattern: `UInt8(truncatingIfNeeded: (hashHi & 0x7F) | 0x80)`!
         let trunc = try Self.verifyAll(
