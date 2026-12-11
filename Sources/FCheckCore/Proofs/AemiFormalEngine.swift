@@ -31,7 +31,7 @@ public enum AemiFormalEngine {
         maxStates: Int = 1_000_000
     ) async -> TLAOutcome {
         do {
-            var budget = Budget(maxSteps: 50_000_000, maxDepth: 2048, maxStates: maxStates)
+            var budget = Budget(maxSteps: 50_000_000, maxDepth: 2048, maxStates: clampedMaxStates(maxStates))
             let module = try TLAParser.parse(specText, budget: &budget)
             var config = try TLAConfig.parse(cfgText, budget: &budget)
             if !checkDeadlock { config.checkDeadlock = false }
@@ -79,6 +79,36 @@ public enum AemiFormalEngine {
         }
     }
 
+    /// Clamps `maxStates` for in-process TLC checking into `1...50_000_000`.
+    ///
+    /// @fc:proof realizes smt2:clampedMaxStates
+    /// @fc:spec ensures: result >= 1
+    /// @fc:spec ensures: result <= 50_000_000
+    static func clampedMaxStates(_ requested: Int) -> Int {
+        if requested < 1 {
+            return 1
+        }
+        if requested > 50_000_000 {
+            return 50_000_000
+        }
+        return requested
+    }
+
+    /// Clamps `maxBytes` for in-process Lean export loading into `1024...1_073_741_824` (1 GiB cap).
+    ///
+    /// @fc:proof realizes smt2:clampedExportBytes
+    /// @fc:spec ensures: result >= 1024
+    /// @fc:spec ensures: result <= 1_073_741_824
+    static func clampedExportBytes(_ requested: Int) -> Int {
+        if requested < 1024 {
+            return 1024
+        }
+        if requested > 1_073_741_824 {
+            return 1_073_741_824
+        }
+        return requested
+    }
+
     /// Clamps requested worker concurrency into `1...64`.
     ///
     /// @fc:proof realizes smt2:effectiveWorkers
@@ -115,7 +145,7 @@ public enum AemiFormalEngine {
             var budget = Budget(
                 maxSteps: 500_000_000,
                 maxDepth: 4096,
-                maxBytes: maxBytes,
+                maxBytes: clampedExportBytes(maxBytes),
                 maxNodes: 25_000_000
             )
             let env = try LeanExportParser.parse(bytes: bytes, budget: &budget)

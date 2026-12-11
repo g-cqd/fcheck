@@ -6,9 +6,27 @@
   ],
   "citations" : [
     {
+      "codeFingerprint" : "35c5b47d4b4d07697217b68fcbce116247fb734b3e3e99e109bfdbde5c543b53",
+      "declaration" : "AemiFormalEngine.clampedMaxStates(_:)",
+      "line" : 84,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:clampedMaxStates",
+      "role" : "realizes",
+      "statementFingerprint" : "6176b224321842ad345bed4c61a50cc399d40fcd8f09d9e4557a445f011b90ef"
+    },
+    {
+      "codeFingerprint" : "8b679568a6551bfef67110b3676b86141ffe14a6b43883a939f82075c3e1e3f0",
+      "declaration" : "AemiFormalEngine.clampedExportBytes(_:)",
+      "line" : 99,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:clampedExportBytes",
+      "role" : "realizes",
+      "statementFingerprint" : "f05aa6f8388bb60a0e8dffccef5b00515353fefbb2a372dd876ba89de002f099"
+    },
+    {
       "codeFingerprint" : "6420a385da0ae3d29d0555241974ad417b9779d9d6e4c4caed230246799db7a6",
       "declaration" : "AemiFormalEngine.effectiveWorkers(requested:)",
-      "line" : 84,
+      "line" : 114,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:effectiveWorkers",
       "role" : "realizes",
@@ -17,16 +35,25 @@
     {
       "codeFingerprint" : "5ccc4bfc4a4957e3704f59ee9d45889c8ec5af5ef1c88607c7db0d21c8e17979",
       "declaration" : "AemiFormalEngine.shouldRunParallel(workers:declarationCount:)",
-      "line" : 99,
+      "line" : 129,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:shouldRunParallel",
       "role" : "realizes",
       "statementFingerprint" : "41e8c3358fe9c255fd109fb84978e2be658b6904df60eb22653af146c0dec148"
     },
     {
+      "codeFingerprint" : "94f63ebafadbb5e323f86cc3b067880de96b56f8329f5f12232f825cf5202d8b",
+      "declaration" : "VerificationReceipt.isReceiptVerifiedRank(_:)",
+      "line" : 104,
+      "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
+      "reference" : "smt2:isReceiptVerifiedRank",
+      "role" : "realizes",
+      "statementFingerprint" : "455cceef1c947b760ac89c747c183136669571c194c000b9d08204bf6143c0b4"
+    },
+    {
       "codeFingerprint" : "42f2e05cefe8cb5bb234c2d101ee1fca0e6614d4ac074e541582981c226790ca",
       "declaration" : "VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)",
-      "line" : 105,
+      "line" : 116,
       "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
       "reference" : "smt2:receiptStatusRank",
       "role" : "realizes",
@@ -51,9 +78,36 @@
       "statementFingerprint" : "773f929718018f39605fb5731ca05e640d6e6dfd5c058c2de77a92a9058c27fd"
     },
     {
+      "codeFingerprint" : "c9a728d9f007cfaf3e5af221cd074785c7ed18365fd8080eeedddb589df4f7c6",
+      "declaration" : "SpecType.byteWidthForBits(_:)",
+      "line" : 74,
+      "path" : "Sources/FCheckCore/Verify/SpecType.swift",
+      "reference" : "smt2:byteWidthForBits",
+      "role" : "realizes",
+      "statementFingerprint" : "fc2a405da7ace6240696f0d3dca2451ea4719c35bceb29e14a4436f0cde70c07"
+    },
+    {
+      "codeFingerprint" : "ed1e39271340776ea4c79d743987573e525eded1f57b9584950222bc26dccebb",
+      "declaration" : "SpecType.wideningDeltaBits(fromBits:toBits:)",
+      "line" : 85,
+      "path" : "Sources/FCheckCore/Verify/SpecType.swift",
+      "reference" : "smt2:wideningDeltaBits",
+      "role" : "realizes",
+      "statementFingerprint" : "bdde7c38736098bf61845175d63a9cda93a693761e17d1b6014db4e1ea516a83"
+    },
+    {
+      "codeFingerprint" : "4703ba62cfc87846935888c73b66a648f40ed9cbe548b8af0567968e2b99d168",
+      "declaration" : "SpecType.isSafeShiftAmount(_:bits:)",
+      "line" : 98,
+      "path" : "Sources/FCheckCore/Verify/SpecType.swift",
+      "reference" : "smt2:isSafeShiftAmount",
+      "role" : "realizes",
+      "statementFingerprint" : "cabd7a4f418fac7251e10f1ad6a37529e71591498800b2e853399095be01cc61"
+    },
+    {
       "codeFingerprint" : "8e05a2cd04e3af4b2693fdebd5af9be48683c49394a01f2f2d5c93c3d7810c73",
       "declaration" : "SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)",
-      "line" : 75,
+      "line" : 110,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
       "reference" : "smt2:needsNarrowingRangeCheck",
       "role" : "realizes",
@@ -65,8 +119,8 @@
     {
       "mode" : "solver",
       "prover" : "smt2",
-      "solverChecksPassed" : 6,
-      "statementsChecked" : 19,
+      "solverChecksPassed" : 12,
+      "statementsChecked" : 33,
       "toolchain" : "z3"
     }
   ],
@@ -78,5 +132,5 @@
     "smt2 SMT solver (z3)"
   ],
   "tool" : "fcheck",
-  "version" : "0.7.9"
+  "version" : "0.8.0"
 }

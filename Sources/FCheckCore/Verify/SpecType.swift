@@ -69,6 +69,41 @@ public indirect enum SpecType: Equatable, Hashable, Sendable {
         bits == 8 || bits == 16 || bits == 32 || bits == 64
     }
 
+    /// Computes the byte width (`1`, `2`, `4`, or `8`) for a supported integer bit width.
+    ///
+    /// @fc:proof realizes smt2:byteWidthForBits
+    /// @fc:spec requires: bits == 8 || bits == 16 || bits == 32 || bits == 64
+    /// @fc:spec ensures: result >= 1
+    /// @fc:spec ensures: result <= 8
+    /// @fc:spec ensures: result * 8 == bits
+    public static func byteWidthForBits(_ bits: Int) -> Int {
+        bits / 8
+    }
+
+    /// Computes the bit-width extension delta (`toBits - fromBits`) for widening integer casts.
+    ///
+    /// @fc:proof realizes smt2:wideningDeltaBits
+    /// @fc:spec requires: fromBits >= 8
+    /// @fc:spec requires: toBits >= fromBits
+    /// @fc:spec requires: toBits <= 64
+    /// @fc:spec ensures: result >= 0
+    /// @fc:spec ensures: result <= 56
+    /// @fc:spec ensures: fromBits + result == toBits
+    public static func wideningDeltaBits(fromBits: Int, toBits: Int) -> Int {
+        toBits - fromBits
+    }
+
+    /// Checks whether a shift amount `amount` stays strictly within `0 ..< bits` without trapping.
+    ///
+    /// @fc:proof realizes smt2:isSafeShiftAmount
+    /// @fc:spec requires: bits >= 8
+    /// @fc:spec requires: bits <= 64
+    /// @fc:spec ensures: implies(result, amount >= 0 && amount < bits)
+    /// @fc:spec ensures: implies(amount < 0 || amount >= bits, !result)
+    public static func isSafeShiftAmount(_ amount: Int, bits: Int) -> Bool {
+        amount >= 0 && amount < bits
+    }
+
     /// Returns `true` whenever converting `(fromBits, fromSigned)` to `(toBits, toSigned)` can trap
     /// and therefore requires a range obligation in `BitVecVCGen`.
     ///

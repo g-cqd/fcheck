@@ -6,12 +6,18 @@
       "verify": true
     },
     "require": [
+      "smt2:byteWidthForBits",
       "smt2:canDescendDepth",
+      "smt2:clampedExportBytes",
+      "smt2:clampedMaxStates",
       "smt2:effectiveWorkers",
+      "smt2:isReceiptVerifiedRank",
+      "smt2:isSafeShiftAmount",
       "smt2:isSupportedBitWidth",
       "smt2:needsNarrowingRangeCheck",
       "smt2:receiptStatusRank",
-      "smt2:shouldRunParallel"
+      "smt2:shouldRunParallel",
+      "smt2:wideningDeltaBits"
     ]
   }
 }

@@ -99,6 +99,17 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         self.tcbAssumptions = tcbAssumptions
     }
 
+    /// Returns `true` iff a receipt status rank represents a fully verified (non-tainted, non-failed) run.
+    ///
+    /// @fc:proof realizes smt2:isReceiptVerifiedRank
+    /// @fc:spec requires: rank >= 0
+    /// @fc:spec requires: rank <= 2
+    /// @fc:spec ensures: implies(result, rank == 0)
+    /// @fc:spec ensures: implies(rank > 0, !result)
+    static func isReceiptVerifiedRank(_ rank: Int) -> Bool {
+        rank == 0
+    }
+
     /// Computes the receipt status lattice rank (`0` = verified, `1` = tainted, `2` = failed),
     /// ensuring errors can never be downgraded and syntax-only provers can never claim `verified`.
     ///
@@ -130,12 +141,9 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
         let hasError = findings.contains { $0.severity == .error }
         let hasWarning = findings.contains { $0.severity == .warning }
         let hasSyntaxOnly = provers.contains { $0.mode == "syntax" }
+        let rank = receiptStatusRank(hasError: hasError, hasWarning: hasWarning, hasSyntaxOnly: hasSyntaxOnly)
         let status: Status =
-            switch receiptStatusRank(hasError: hasError, hasWarning: hasWarning, hasSyntaxOnly: hasSyntaxOnly) {
-            case 2: .failed
-            case 1: .tainted
-            default: .verified
-            }
+            if isReceiptVerifiedRank(rank) { .verified } else if rank == 1 { .tainted } else { .failed }
 
         let prefix = rootPath.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         let relativize: (String) -> String = { path in

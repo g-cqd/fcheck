@@ -5,6 +5,42 @@ set_option linter.unusedVariables false
 
 namespace FCheckSpec
 
+/-- Precondition of `AemiFormalEngine.clampedMaxStates(_:)`. -/
+def clampedMaxStates_pre (requested : Int64) : Prop :=
+  True
+
+/-- Postcondition of `AemiFormalEngine.clampedMaxStates(_:)`. -/
+def clampedMaxStates_post (requested : Int64) (result : Int64) : Prop :=
+  (result ≥ 1) ∧ (result ≤ 50_000_000)
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.clampedMaxStates(_:)`. -/
+def clampedMaxStates (requested : Int64) : Int64 :=
+  if (requested < 1) then 1 else if (requested > 50_000_000) then 50_000_000 else requested
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.clampedMaxStates(_:)`. -/
+theorem clampedMaxStates_spec (requested : Int64) :
+    clampedMaxStates_pre requested → clampedMaxStates_post requested (clampedMaxStates requested) := by
+  unfold clampedMaxStates_pre clampedMaxStates_post clampedMaxStates
+  bv_decide
+
+/-- Precondition of `AemiFormalEngine.clampedExportBytes(_:)`. -/
+def clampedExportBytes_pre (requested : Int64) : Prop :=
+  True
+
+/-- Postcondition of `AemiFormalEngine.clampedExportBytes(_:)`. -/
+def clampedExportBytes_post (requested : Int64) (result : Int64) : Prop :=
+  (result ≥ 1024) ∧ (result ≤ 1_073_741_824)
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.clampedExportBytes(_:)`. -/
+def clampedExportBytes (requested : Int64) : Int64 :=
+  if (requested < 1024) then 1024 else if (requested > 1_073_741_824) then 1_073_741_824 else requested
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.clampedExportBytes(_:)`. -/
+theorem clampedExportBytes_spec (requested : Int64) :
+    clampedExportBytes_pre requested → clampedExportBytes_post requested (clampedExportBytes requested) := by
+  unfold clampedExportBytes_pre clampedExportBytes_post clampedExportBytes
+  bv_decide
+
 /-- Precondition of `AemiFormalEngine.effectiveWorkers(requested:)`. -/
 def effectiveWorkers_pre (requested : Int64) : Prop :=
   True
@@ -39,6 +75,24 @@ def shouldRunParallel (workers : Int64) (declarationCount : Int64) : Bool :=
 theorem shouldRunParallel_spec (workers : Int64) (declarationCount : Int64) :
     shouldRunParallel_pre workers declarationCount → shouldRunParallel_post workers declarationCount (shouldRunParallel workers declarationCount) := by
   unfold shouldRunParallel_pre shouldRunParallel_post shouldRunParallel
+  bv_decide
+
+/-- Precondition of `VerificationReceipt.isReceiptVerifiedRank(_:)`. -/
+def isReceiptVerifiedRank_pre (rank : Int64) : Prop :=
+  (rank ≥ 0) ∧ (rank ≤ 2)
+
+/-- Postcondition of `VerificationReceipt.isReceiptVerifiedRank(_:)`. -/
+def isReceiptVerifiedRank_post (rank : Int64) (result : Bool) : Prop :=
+  ((result = true) → (rank = 0)) ∧ ((rank > 0) → (¬ (result = true)))
+
+/-- Executable Lean 4 model lifted from `VerificationReceipt.isReceiptVerifiedRank(_:)`. -/
+def isReceiptVerifiedRank (rank : Int64) : Bool :=
+  (decide (rank = 0))
+
+/-- Kernel-checked functional specification theorem for `VerificationReceipt.isReceiptVerifiedRank(_:)`. -/
+theorem isReceiptVerifiedRank_spec (rank : Int64) :
+    isReceiptVerifiedRank_pre rank → isReceiptVerifiedRank_post rank (isReceiptVerifiedRank rank) := by
+  unfold isReceiptVerifiedRank_pre isReceiptVerifiedRank_post isReceiptVerifiedRank
   bv_decide
 
 /-- Precondition of `VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)`. -/
@@ -93,6 +147,60 @@ def isSupportedBitWidth (bits : Int64) : Bool :=
 theorem isSupportedBitWidth_spec (bits : Int64) :
     isSupportedBitWidth_pre bits → isSupportedBitWidth_post bits (isSupportedBitWidth bits) := by
   unfold isSupportedBitWidth_pre isSupportedBitWidth_post isSupportedBitWidth
+  bv_decide
+
+/-- Precondition of `SpecType.byteWidthForBits(_:)`. -/
+def byteWidthForBits_pre (bits : Int64) : Prop :=
+  ((((bits = 8) ∨ (bits = 16)) ∨ (bits = 32)) ∨ (bits = 64))
+
+/-- Postcondition of `SpecType.byteWidthForBits(_:)`. -/
+def byteWidthForBits_post (bits : Int64) (result : Int64) : Prop :=
+  (result ≥ 1) ∧ (result ≤ 8) ∧ ((result * 8) = bits)
+
+/-- Executable Lean 4 model lifted from `SpecType.byteWidthForBits(_:)`. -/
+def byteWidthForBits (bits : Int64) : Int64 :=
+  (bits / 8)
+
+/-- Kernel-checked functional specification theorem for `SpecType.byteWidthForBits(_:)`. -/
+theorem byteWidthForBits_spec (bits : Int64) :
+    byteWidthForBits_pre bits → byteWidthForBits_post bits (byteWidthForBits bits) := by
+  unfold byteWidthForBits_pre byteWidthForBits_post byteWidthForBits
+  bv_decide
+
+/-- Precondition of `SpecType.wideningDeltaBits(fromBits:toBits:)`. -/
+def wideningDeltaBits_pre (fromBits : Int64) (toBits : Int64) : Prop :=
+  (fromBits ≥ 8) ∧ (toBits ≥ fromBits) ∧ (toBits ≤ 64)
+
+/-- Postcondition of `SpecType.wideningDeltaBits(fromBits:toBits:)`. -/
+def wideningDeltaBits_post (fromBits : Int64) (toBits : Int64) (result : Int64) : Prop :=
+  (result ≥ 0) ∧ (result ≤ 56) ∧ ((fromBits + result) = toBits)
+
+/-- Executable Lean 4 model lifted from `SpecType.wideningDeltaBits(fromBits:toBits:)`. -/
+def wideningDeltaBits (fromBits : Int64) (toBits : Int64) : Int64 :=
+  (toBits - fromBits)
+
+/-- Kernel-checked functional specification theorem for `SpecType.wideningDeltaBits(fromBits:toBits:)`. -/
+theorem wideningDeltaBits_spec (fromBits : Int64) (toBits : Int64) :
+    wideningDeltaBits_pre fromBits toBits → wideningDeltaBits_post fromBits toBits (wideningDeltaBits fromBits toBits) := by
+  unfold wideningDeltaBits_pre wideningDeltaBits_post wideningDeltaBits
+  bv_decide
+
+/-- Precondition of `SpecType.isSafeShiftAmount(_:bits:)`. -/
+def isSafeShiftAmount_pre (amount : Int64) (bits : Int64) : Prop :=
+  (bits ≥ 8) ∧ (bits ≤ 64)
+
+/-- Postcondition of `SpecType.isSafeShiftAmount(_:bits:)`. -/
+def isSafeShiftAmount_post (amount : Int64) (bits : Int64) (result : Bool) : Prop :=
+  ((result = true) → ((amount ≥ 0) ∧ (amount < bits))) ∧ (((amount < 0) ∨ (amount ≥ bits)) → (¬ (result = true)))
+
+/-- Executable Lean 4 model lifted from `SpecType.isSafeShiftAmount(_:bits:)`. -/
+def isSafeShiftAmount (amount : Int64) (bits : Int64) : Bool :=
+  ((decide (amount ≥ 0)) && (decide (amount < bits)))
+
+/-- Kernel-checked functional specification theorem for `SpecType.isSafeShiftAmount(_:bits:)`. -/
+theorem isSafeShiftAmount_spec (amount : Int64) (bits : Int64) :
+    isSafeShiftAmount_pre amount bits → isSafeShiftAmount_post amount bits (isSafeShiftAmount amount bits) := by
+  unfold isSafeShiftAmount_pre isSafeShiftAmount_post isSafeShiftAmount
   bv_decide
 
 /-- Precondition of `SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)`. -/
