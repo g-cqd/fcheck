@@ -112,6 +112,7 @@ Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--excl
 | `--apalache-types` |  | Emit Apalache Snowcat `@type:` annotations on `VARIABLES` declarations for symbolic model checking: a `$proc` alias declared on a `<Model>_typedefs` operator, as Snowcat requires. An optional `Bool` or integer member has no Snowcat type (its set mixes values with `"nil"`): the command names it and exits 64. |
 | `--check` |  | Run the in-process AemiFormal TLC model checker on the emitted TLA+ model. |
 | `--por` |  | Enable ample-set Partial-Order Reduction (POR) when checking with `--check`. |
+| `--frontier-only` |  | Release expanded BFS layers every level to reduce RAM on large state spaces. |
 | `--symbolic <symbolic>` |  | Run unbounded in-process symbolic verification (`bmc`, `inductive`, `kinduction`, or `ic3`) on an invariant. |
 | `--invariant <invariant>` | `TypeOK` | Invariant name to verify with `--symbolic`. |
 
@@ -120,7 +121,7 @@ Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--excl
 
 Discharge structured TLA+ proof obligations (TLAPS) in-process via AemiFormal.
 
-`fcheck tlaps <path> [--bits <bits>]`
+`fcheck tlaps <path> [--bits <bits>] [--workers <workers>]`
 
 | Arguments | Default | What it does |
 | --- | --- | --- |
@@ -129,6 +130,7 @@ Discharge structured TLA+ proof obligations (TLAPS) in-process via AemiFormal.
 | Options | Default | What it does |
 | --- | --- | --- |
 | `--bits <bits>` | `16` | Bit-vector width used by the in-process FormalSAT SMT backend. |
+| `--workers <workers>` | `1` | Worker tasks used to discharge obligations in parallel. |
 
 
 ## `fcheck lsp`

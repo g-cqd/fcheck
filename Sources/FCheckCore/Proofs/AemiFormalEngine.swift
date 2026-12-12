@@ -93,7 +93,8 @@ public enum AemiFormalEngine {
         workers: Int = 2,
         checkDeadlock: Bool = true,
         maxStates: Int = 1_000_000,
-        usePOR: Bool = false
+        usePOR: Bool = false,
+        frontierOnly: Bool = false
     ) async -> TLAOutcome {
         do {
             var budget = Budget(maxSteps: 50_000_000, maxDepth: 2048, maxStates: clampedMaxStates(maxStates))
@@ -106,6 +107,15 @@ public enum AemiFormalEngine {
                 let por = try TLCChecker.checkWithPOR(module: module, config: config, budget: &budget)
                 safety = por.result
                 ampleReductions = por.ampleReductions
+            } else if frontierOnly && workers > 1 {
+                safety = try await TLCChecker.checkFrontierOnlyParallel(
+                    module: module,
+                    config: config,
+                    workers: effectiveWorkers(requested: workers),
+                    budget: &budget
+                )
+            } else if frontierOnly {
+                safety = try TLCChecker.checkFrontierOnly(module: module, config: config, budget: &budget)
             } else if workers > 1 {
                 safety = try await TLCChecker.checkParallel(
                     module: module,
@@ -213,6 +223,39 @@ public enum AemiFormalEngine {
             }
         } catch {
             return SymbolicOutcome(proved: false, counterexampleFound: false, detail: "\(error)", traceLength: 0)
+        }
+    }
+
+    /// Runs `AemiFormal/TLAPS` in-process in parallel across `workers` Swift tasks.
+    public static func checkTLAPSParallel(
+        source: String,
+        bitWidth: Int = 16,
+        workers: Int = 4
+    ) async -> TLAPSOutcome {
+        do {
+            var budget = Budget(maxSteps: 10_000_000)
+            let report = try await TLAPSChecker.checkParallel(
+                source: source,
+                bitWidth: clampedTLAPSBits(bitWidth),
+                workers: effectiveWorkers(requested: workers),
+                budget: &budget
+            )
+            let ok = isAllTLAPSProved(
+                total: report.entries.count,
+                proved: report.provedCount,
+                omitted: report.omittedCount,
+                failed: report.failedCount
+            )
+            return TLAPSOutcome(
+                allProved: ok,
+                provedCount: report.provedCount,
+                omittedCount: report.omittedCount,
+                failedCount: report.failedCount,
+                detail:
+                    "\(report.provedCount)/\(report.entries.count) proved, \(report.omittedCount) omitted, \(report.failedCount) failed"
+            )
+        } catch {
+            return TLAPSOutcome(allProved: false, provedCount: 0, omittedCount: 0, failedCount: 1, detail: "\(error)")
         }
     }
 

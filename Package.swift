@@ -34,7 +34,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
-            from: "0.5.0"
+            from: "0.8.0"
         ),
     ],
     targets: [

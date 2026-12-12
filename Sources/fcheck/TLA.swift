@@ -38,6 +38,9 @@ struct TLA: AsyncParsableCommand {
     @Flag(name: .long, help: "Enable ample-set Partial-Order Reduction (POR) when checking with --check.")
     var por = false
 
+    @Flag(name: .long, help: "Release expanded BFS layers every level to reduce RAM on large state spaces.")
+    var frontierOnly = false
+
     @Option(
         name: .long,
         help: "Run unbounded in-process symbolic verification (bmc, inductive, kinduction, or ic3) on an invariant."
@@ -77,7 +80,8 @@ struct TLA: AsyncParsableCommand {
             let outcome = await AemiFormalEngine.checkTLA(
                 specText: model.module,
                 cfgText: model.config,
-                usePOR: por
+                usePOR: por,
+                frontierOnly: frontierOnly
             )
             write(
                 "\(ToolInfo.name) tla: \(outcome.detail) (\(outcome.distinctStates) states, \(outcome.transitionsChecked) transitions, diameter \(outcome.diameter), porReductions \(outcome.ampleReductions))\n",

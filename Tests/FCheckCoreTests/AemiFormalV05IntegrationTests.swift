@@ -24,6 +24,10 @@ struct AemiFormalV05IntegrationTests {
         #expect(tlc.passed)
         #expect(tlc.distinctStates > 5)
 
+        let frontier = await AemiFormalEngine.checkTLA(specText: spec, cfgText: cfg, workers: 2, frontierOnly: true)
+        #expect(frontier.passed)
+        #expect(frontier.distinctStates == tlc.distinctStates)
+
         let sym = AemiFormalEngine.checkTLASymbolic(
             specText: spec,
             invariantName: "Safe",
@@ -84,12 +88,15 @@ struct AemiFormalV05IntegrationTests {
     }
 
     @Test("ReceiptInductive TLAPS structured proof discharges all steps and rejects mutant")
-    func receiptInductiveTLAPSSelfProofAndMutation() throws {
+    func receiptInductiveTLAPSSelfProofAndMutation() async throws {
         let src = try Self.loadModel("ReceiptInductive.tlaps.tla")
         let res = AemiFormalEngine.checkTLAPS(source: src, bitWidth: 8)
         #expect(res.allProved)
         #expect(res.provedCount == 3)
         #expect(res.failedCount == 0)
+
+        let parRes = await AemiFormalEngine.checkTLAPSParallel(source: src, bitWidth: 8, workers: 2)
+        #expect(parRes == res)
 
         let mutated = src.replacingOccurrences(
             of: "errs' = errs + 1 /\\ rank' = 2",
@@ -121,11 +128,11 @@ struct AemiFormalV05IntegrationTests {
         #expect(tla.contains("Next =="))
 
         let plugins = AemiFormalEngine.standardPluginIDs()
-        #expect(plugins.contains("aemiformal.smt"))
-        #expect(plugins.contains("aemiformal.tlc"))
-        #expect(plugins.contains("aemiformal.symbolic"))
-        #expect(plugins.contains("aemiformal.pluscal"))
-        #expect(plugins.contains("aemiformal.tlaps"))
+        #expect(plugins.contains("aformal.smt"))
+        #expect(plugins.contains("aformal.tlc"))
+        #expect(plugins.contains("aformal.symbolic"))
+        #expect(plugins.contains("aformal.pluscal"))
+        #expect(plugins.contains("aformal.tlaps"))
 
         let initReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8)
         let responses = AemiFormalEngine.runLSPMessages([initReq])
