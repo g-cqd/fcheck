@@ -10,7 +10,9 @@ fcheck tla Sources --type Session --output Model && tlc -config Model/SessionMod
 | --- | --- |
 | `fcheck classes [--type T --depth N]` | A Mermaid class diagram: types, members, conformance, inheritance, ownership. |
 | `fcheck states [--type T] [--output dir]` | A Mermaid state diagram for each enum-valued member the code assigns, and each enum that assigns itself. A transition guarded before an `await` is marked `stale`. |
-| `fcheck tla --type T [--output dir]` | A TLA+ module and TLC configuration for one type: one action per segment between `await`s, run by `Procs` callers. |
+| `fcheck tla --type T [--output dir] [--check] [--por] [--symbolic mode]` | A TLA+ model and TLC configuration for one type, with optional in-process TLC/POR or unbounded symbolic checking. |
+| `fcheck tlaps <path> [--bits N]` | Discharge structured TLA+ proof obligations (TLAPS) in-process via AemiFormal. |
+| `fcheck lsp` | Run the JSON-RPC 2.0 Language Server for TLA+, PlusCal, TLAPS, and SMT-LIB 2 over stdio. |
 | `fcheck check` | The findings below. |
 | `fcheck facts` | Everything above as JSON (`schemaVersion` 1, sorted keys). |
 | `fcheck rules [id]`, `fcheck explain id` | The rules, or one explained. |

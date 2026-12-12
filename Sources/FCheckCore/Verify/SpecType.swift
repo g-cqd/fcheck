@@ -1,3 +1,4 @@
+internal import FCheckContracts
 public import SwiftSyntax
 
 /// Verification types supported in Profile v1+ formal verification (fail-closed outside this set).
@@ -61,57 +62,57 @@ public indirect enum SpecType: Equatable, Hashable, Sendable {
     }
 
     /// Checks whether `bits` is a supported fixed-width Swift integer bit width (`8`, `16`, `32`, or `64`).
-    ///
-    /// @fc:proof realizes smt2:isSupportedBitWidth
-    /// @fc:spec ensures: implies(result, bits >= 8 && bits <= 64)
-    /// @fc:spec ensures: implies(result, bits == 8 || bits == 16 || bits == 32 || bits == 64)
+    @Proof(.realizes, .smt2("isSupportedBitWidth"))
+    @Spec(
+        ensures: [
+            "implies(result, bits >= 8 && bits <= 64)",
+            "implies(result, bits == 8 || bits == 16 || bits == 32 || bits == 64)",
+        ]
+    )
     public static func isSupportedBitWidth(_ bits: Int) -> Bool {
         bits == 8 || bits == 16 || bits == 32 || bits == 64
     }
 
     /// Computes the byte width (`1`, `2`, `4`, or `8`) for a supported integer bit width.
-    ///
-    /// @fc:proof realizes smt2:byteWidthForBits
-    /// @fc:spec requires: bits == 8 || bits == 16 || bits == 32 || bits == 64
-    /// @fc:spec ensures: result >= 1
-    /// @fc:spec ensures: result <= 8
-    /// @fc:spec ensures: result * 8 == bits
+    @Proof(.realizes, .smt2("byteWidthForBits"))
+    @Spec(
+        requires: ["bits == 8 || bits == 16 || bits == 32 || bits == 64"],
+        ensures: ["result >= 1", "result <= 8", "result * 8 == bits"]
+    )
     public static func byteWidthForBits(_ bits: Int) -> Int {
         bits / 8
     }
 
     /// Computes the bit-width extension delta (`toBits - fromBits`) for widening integer casts.
-    ///
-    /// @fc:proof realizes smt2:wideningDeltaBits
-    /// @fc:spec requires: fromBits >= 8
-    /// @fc:spec requires: toBits >= fromBits
-    /// @fc:spec requires: toBits <= 64
-    /// @fc:spec ensures: result >= 0
-    /// @fc:spec ensures: result <= 56
-    /// @fc:spec ensures: fromBits + result == toBits
+    @Proof(.realizes, .smt2("wideningDeltaBits"))
+    @Spec(
+        requires: ["fromBits >= 8", "toBits >= fromBits", "toBits <= 64"],
+        ensures: ["result >= 0", "result <= 56", "fromBits + result == toBits"]
+    )
     public static func wideningDeltaBits(fromBits: Int, toBits: Int) -> Int {
         toBits - fromBits
     }
 
     /// Checks whether a shift amount `amount` stays strictly within `0 ..< bits` without trapping.
-    ///
-    /// @fc:proof realizes smt2:isSafeShiftAmount
-    /// @fc:spec requires: bits >= 8
-    /// @fc:spec requires: bits <= 64
-    /// @fc:spec ensures: implies(result, amount >= 0 && amount < bits)
-    /// @fc:spec ensures: implies(amount < 0 || amount >= bits, !result)
+    @Proof(.realizes, .smt2("isSafeShiftAmount"))
+    @Spec(
+        requires: ["bits >= 8", "bits <= 64"],
+        ensures: ["implies(result, amount >= 0 && amount < bits)", "implies(amount < 0 || amount >= bits, !result)"]
+    )
     public static func isSafeShiftAmount(_ amount: Int, bits: Int) -> Bool {
         amount >= 0 && amount < bits
     }
 
     /// Returns `true` whenever converting `(fromBits, fromSigned)` to `(toBits, toSigned)` can trap
     /// and therefore requires a range obligation in `BitVecVCGen`.
-    ///
-    /// @fc:proof realizes smt2:needsNarrowingRangeCheck
-    /// @fc:spec requires: fromBits >= 8
-    /// @fc:spec requires: toBits >= 8
-    /// @fc:spec ensures: implies(toBits < fromBits, result)
-    /// @fc:spec ensures: implies(fromSigned != toSigned && toBits <= fromBits, result)
+    @Proof(.realizes, .smt2("needsNarrowingRangeCheck"))
+    @Spec(
+        requires: ["fromBits >= 8", "toBits >= 8"],
+        ensures: [
+            "implies(toBits < fromBits, result)",
+            "implies(fromSigned != toSigned && toBits <= fromBits, result)",
+        ]
+    )
     public static func needsNarrowingRangeCheck(
         fromBits: Int,
         toBits: Int,

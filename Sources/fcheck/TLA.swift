@@ -32,6 +32,21 @@ struct TLA: AsyncParsableCommand {
     )
     var apalacheTypes = false
 
+    @Flag(name: .long, help: "Run the in-process AemiFormal TLC model checker on the emitted TLA+ model.")
+    var check = false
+
+    @Flag(name: .long, help: "Enable ample-set Partial-Order Reduction (POR) when checking with --check.")
+    var por = false
+
+    @Option(
+        name: .long,
+        help: "Run unbounded in-process symbolic verification (bmc, inductive, kinduction, or ic3) on an invariant."
+    )
+    var symbolic: String?
+
+    @Option(name: .long, help: "Invariant name to verify with --symbolic (defaults to TypeOK).")
+    var invariant = "TypeOK"
+
     func run() async throws {
         let facts = try await corpus.load()
         var bounds = TLAModule.Bounds()
@@ -55,8 +70,29 @@ struct TLA: AsyncParsableCommand {
         }
         if let output {
             try writeFiles(["\(model.name).tla": model.module, "\(model.name).cfg": model.config], to: output)
-        } else {
+        } else if !check && symbolic == nil {
             write(model.module, to: .standardOutput)
+        }
+        if check {
+            let outcome = await AemiFormalEngine.checkTLA(
+                specText: model.module,
+                cfgText: model.config,
+                usePOR: por
+            )
+            write(
+                "\(ToolInfo.name) tla: \(outcome.detail) (\(outcome.distinctStates) states, \(outcome.transitionsChecked) transitions, diameter \(outcome.diameter), porReductions \(outcome.ampleReductions))\n",
+                to: .standardError
+            )
+            if !outcome.passed { throw ExitCode(ExitStatus.findings.rawValue) }
+        }
+        if let mode = symbolic {
+            let sym = AemiFormalEngine.checkTLASymbolic(
+                specText: model.module,
+                invariantName: invariant,
+                mode: mode
+            )
+            write("\(ToolInfo.name) tla --symbolic \(mode): \(sym.detail)\n", to: .standardError)
+            if sym.counterexampleFound { throw ExitCode(ExitStatus.findings.rawValue) }
         }
     }
 }

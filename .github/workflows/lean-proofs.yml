@@ -74,3 +74,26 @@ jobs:
           LEAN
           lake env lean --run /tmp/audit_axioms.lean
           rm -f /tmp/audit_axioms.lean
+
+  fcheck-self-verify:
+    name: Pure-Swift Zero-Z3 Self-Verification (FormalSAT + TLC + Symbolic + TLAPS)
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4.1-noble
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build fcheck and self-verify contracts, SMT/Lean artifacts, TLA+ & TLAPS models (zero Z3)
+        shell: bash
+        run: |
+          swift build -c release --product fcheck
+          FCHECK=.build/release/fcheck
+          "$FCHECK" check Sources
+          "$FCHECK" verify Sources --solver aemiformal --emit-smt2 Proofs/smt --emit-lean-project Proofs/FCheckSpec --module-name FCheckSpec --check-generated
+          "$FCHECK" proofs Sources --config Proofs/fcheck-proofs.json --verify-smt --strict --receipt /tmp/ci-receipt.json
+          "$FCHECK" tlaps Proofs/models/ReceiptInductive.tlaps.tla --bits 8
+          cat /tmp/ci-receipt.json

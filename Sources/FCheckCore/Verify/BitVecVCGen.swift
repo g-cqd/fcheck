@@ -1,3 +1,4 @@
+internal import FCheckContracts
 internal import SwiftOperators
 internal import SwiftParser
 internal import SwiftSyntax
@@ -5,12 +6,11 @@ internal import SwiftSyntax
 /// Bit-precise SMT-LIB2 (`QF_BV` / `QF_ABV`) verification condition generator for Swift contracts.
 public enum BitVecVCGen {
     /// Checks whether symbolic execution may descend one more block level without exceeding `maxDepth`.
-    ///
-    /// @fc:proof realizes smt2:canDescendDepth
-    /// @fc:spec requires: depth >= 0
-    /// @fc:spec requires: maxDepth >= 0
-    /// @fc:spec ensures: implies(result, depth < maxDepth)
-    /// @fc:spec ensures: implies(depth >= maxDepth, !result)
+    @Proof(.realizes, .smt2("canDescendDepth"))
+    @Spec(
+        requires: ["depth >= 0", "maxDepth >= 0"],
+        ensures: ["implies(result, depth < maxDepth)", "implies(depth >= maxDepth, !result)"]
+    )
     static func canDescendDepth(depth: Int, maxDepth: Int) -> Bool {
         depth < maxDepth
     }

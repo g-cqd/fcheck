@@ -77,6 +77,78 @@ theorem shouldRunParallel_spec (workers : Int64) (declarationCount : Int64) :
   unfold shouldRunParallel_pre shouldRunParallel_post shouldRunParallel
   bv_decide
 
+/-- Precondition of `AemiFormalEngine.clampedSymbolicBitWidth(_:)`. -/
+def clampedSymbolicBitWidth_pre (bits : Int64) : Prop :=
+  True
+
+/-- Postcondition of `AemiFormalEngine.clampedSymbolicBitWidth(_:)`. -/
+def clampedSymbolicBitWidth_post (bits : Int64) (result : Int64) : Prop :=
+  (result ≥ 4) ∧ (result ≤ 64)
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.clampedSymbolicBitWidth(_:)`. -/
+def clampedSymbolicBitWidth (bits : Int64) : Int64 :=
+  if (bits < 4) then 4 else if (bits > 64) then 64 else bits
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.clampedSymbolicBitWidth(_:)`. -/
+theorem clampedSymbolicBitWidth_spec (bits : Int64) :
+    clampedSymbolicBitWidth_pre bits → clampedSymbolicBitWidth_post bits (clampedSymbolicBitWidth bits) := by
+  unfold clampedSymbolicBitWidth_pre clampedSymbolicBitWidth_post clampedSymbolicBitWidth
+  bv_decide
+
+/-- Precondition of `AemiFormalEngine.clampedSymbolicDepth(_:)`. -/
+def clampedSymbolicDepth_pre (depth : Int64) : Prop :=
+  True
+
+/-- Postcondition of `AemiFormalEngine.clampedSymbolicDepth(_:)`. -/
+def clampedSymbolicDepth_post (depth : Int64) (result : Int64) : Prop :=
+  (result ≥ 1) ∧ (result ≤ 128)
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.clampedSymbolicDepth(_:)`. -/
+def clampedSymbolicDepth (depth : Int64) : Int64 :=
+  if (depth < 1) then 1 else if (depth > 128) then 128 else depth
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.clampedSymbolicDepth(_:)`. -/
+theorem clampedSymbolicDepth_spec (depth : Int64) :
+    clampedSymbolicDepth_pre depth → clampedSymbolicDepth_post depth (clampedSymbolicDepth depth) := by
+  unfold clampedSymbolicDepth_pre clampedSymbolicDepth_post clampedSymbolicDepth
+  bv_decide
+
+/-- Precondition of `AemiFormalEngine.clampedTLAPSBits(_:)`. -/
+def clampedTLAPSBits_pre (bits : Int64) : Prop :=
+  True
+
+/-- Postcondition of `AemiFormalEngine.clampedTLAPSBits(_:)`. -/
+def clampedTLAPSBits_post (bits : Int64) (result : Int64) : Prop :=
+  (result ≥ 4) ∧ (result ≤ 64)
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.clampedTLAPSBits(_:)`. -/
+def clampedTLAPSBits (bits : Int64) : Int64 :=
+  if (bits < 4) then 4 else if (bits > 64) then 64 else bits
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.clampedTLAPSBits(_:)`. -/
+theorem clampedTLAPSBits_spec (bits : Int64) :
+    clampedTLAPSBits_pre bits → clampedTLAPSBits_post bits (clampedTLAPSBits bits) := by
+  unfold clampedTLAPSBits_pre clampedTLAPSBits_post clampedTLAPSBits
+  bv_decide
+
+/-- Precondition of `AemiFormalEngine.isAllTLAPSProved(total:proved:omitted:failed:)`. -/
+def isAllTLAPSProved_pre (total : Int64) (proved : Int64) (omitted : Int64) (failed : Int64) : Prop :=
+  (total ≥ 0) ∧ (proved ≥ 0) ∧ (omitted ≥ 0) ∧ (failed ≥ 0)
+
+/-- Postcondition of `AemiFormalEngine.isAllTLAPSProved(total:proved:omitted:failed:)`. -/
+def isAllTLAPSProved_post (total : Int64) (proved : Int64) (omitted : Int64) (failed : Int64) (result : Bool) : Prop :=
+  ((result = true) → ((((total > 0) ∧ (proved = total)) ∧ (omitted = 0)) ∧ (failed = 0))) ∧ (((omitted > 0) ∨ (failed > 0)) → (¬ (result = true)))
+
+/-- Executable Lean 4 model lifted from `AemiFormalEngine.isAllTLAPSProved(total:proved:omitted:failed:)`. -/
+def isAllTLAPSProved (total : Int64) (proved : Int64) (omitted : Int64) (failed : Int64) : Bool :=
+  ((((decide (total > 0)) && (decide (proved = total))) && (decide (omitted = 0))) && (decide (failed = 0)))
+
+/-- Kernel-checked functional specification theorem for `AemiFormalEngine.isAllTLAPSProved(total:proved:omitted:failed:)`. -/
+theorem isAllTLAPSProved_spec (total : Int64) (proved : Int64) (omitted : Int64) (failed : Int64) :
+    isAllTLAPSProved_pre total proved omitted failed → isAllTLAPSProved_post total proved omitted failed (isAllTLAPSProved total proved omitted failed) := by
+  unfold isAllTLAPSProved_pre isAllTLAPSProved_post isAllTLAPSProved
+  bv_decide
+
 /-- Precondition of `VerificationReceipt.isReceiptVerifiedRank(_:)`. -/
 def isReceiptVerifiedRank_pre (rank : Int64) : Prop :=
   (rank ≥ 0) ∧ (rank ≤ 2)

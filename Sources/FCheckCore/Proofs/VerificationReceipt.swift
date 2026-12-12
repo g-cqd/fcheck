@@ -1,3 +1,4 @@
+internal import FCheckContracts
 internal import ProjectModel
 
 /// An auditable, deterministic receipt of a `fcheck proofs` or `fcheck verify` run.
@@ -5,6 +6,7 @@ internal import ProjectModel
 /// Follows Google Anneal's receipt discipline: every report states explicitly what was proved,
 /// what was checked only syntactically, which axioms were permitted, and what remains in the
 /// Trusted Computing Base (TCB).
+@Proof(.realizes, .tla("VerifyPipeline!Safe"))
 public struct VerificationReceipt: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable {
         /// Every obligation was checked by a kernel or solver and passed with zero findings.
@@ -100,25 +102,27 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
     }
 
     /// Returns `true` iff a receipt status rank represents a fully verified (non-tainted, non-failed) run.
-    ///
-    /// @fc:proof realizes smt2:isReceiptVerifiedRank
-    /// @fc:spec requires: rank >= 0
-    /// @fc:spec requires: rank <= 2
-    /// @fc:spec ensures: implies(result, rank == 0)
-    /// @fc:spec ensures: implies(rank > 0, !result)
+    @Proof(.realizes, .smt2("isReceiptVerifiedRank"))
+    @Spec(
+        requires: ["rank >= 0", "rank <= 2"],
+        ensures: ["implies(result, rank == 0)", "implies(rank > 0, !result)"]
+    )
     static func isReceiptVerifiedRank(_ rank: Int) -> Bool {
         rank == 0
     }
 
     /// Computes the receipt status lattice rank (`0` = verified, `1` = tainted, `2` = failed),
     /// ensuring errors can never be downgraded and syntax-only provers can never claim `verified`.
-    ///
-    /// @fc:proof realizes smt2:receiptStatusRank
-    /// @fc:spec ensures: result >= 0
-    /// @fc:spec ensures: result <= 2
-    /// @fc:spec ensures: implies(hasError, result == 2)
-    /// @fc:spec ensures: implies(!hasError && (hasWarning || hasSyntaxOnly), result == 1)
-    /// @fc:spec ensures: implies(!hasError && !hasWarning && !hasSyntaxOnly, result == 0)
+    @Proof(.realizes, .smt2("receiptStatusRank"))
+    @Spec(
+        ensures: [
+            "result >= 0",
+            "result <= 2",
+            "implies(hasError, result == 2)",
+            "implies(!hasError && (hasWarning || hasSyntaxOnly), result == 1)",
+            "implies(!hasError && !hasWarning && !hasSyntaxOnly, result == 0)",
+        ]
+    )
     static func receiptStatusRank(hasError: Bool, hasWarning: Bool, hasSyntaxOnly: Bool) -> Int {
         if hasError {
             return 2

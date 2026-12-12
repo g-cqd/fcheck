@@ -34,7 +34,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
-            from: "0.3.0"
+            from: "0.5.0"
         ),
     ],
     targets: [
@@ -58,6 +58,7 @@ let package = Package(
         .target(
             name: "FCheckCore",
             dependencies: [
+                "FCheckContracts",
                 .product(name: "Summaries", package: "AnalyzerKit"),
                 .product(name: "Primitives", package: "AnalyzerKit"),
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
@@ -77,6 +78,11 @@ let package = Package(
                 .product(name: "LeanKernel", package: "AemiFormal"),
                 .product(name: "TLACore", package: "AemiFormal"),
                 .product(name: "TLC", package: "AemiFormal"),
+                .product(name: "Symbolic", package: "AemiFormal"),
+                .product(name: "PlusCal", package: "AemiFormal"),
+                .product(name: "TLAPS", package: "AemiFormal"),
+                .product(name: "FormalPlugin", package: "AemiFormal"),
+                .product(name: "FormalLSP", package: "AemiFormal"),
             ],
             swiftSettings: strictSwiftSettings
         ),

@@ -110,6 +110,32 @@ Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--excl
 | `--int-max <int-max>` | `2` | The largest integer an integer member takes. |
 | `--opaque <opaque>` | `2` | Interchangeable values for members of other types. |
 | `--apalache-types` |  | Emit Apalache Snowcat `@type:` annotations on `VARIABLES` declarations for symbolic model checking: a `$proc` alias declared on a `<Model>_typedefs` operator, as Snowcat requires. An optional `Bool` or integer member has no Snowcat type (its set mixes values with `"nil"`): the command names it and exits 64. |
+| `--check` |  | Run the in-process AemiFormal TLC model checker on the emitted TLA+ model. |
+| `--por` |  | Enable ample-set Partial-Order Reduction (POR) when checking with `--check`. |
+| `--symbolic <symbolic>` |  | Run unbounded in-process symbolic verification (`bmc`, `inductive`, `kinduction`, or `ic3`) on an invariant. |
+| `--invariant <invariant>` | `TypeOK` | Invariant name to verify with `--symbolic`. |
+
+
+## `fcheck tlaps`
+
+Discharge structured TLA+ proof obligations (TLAPS) in-process via AemiFormal.
+
+`fcheck tlaps <path> [--bits <bits>]`
+
+| Arguments | Default | What it does |
+| --- | --- | --- |
+| `<path>` |  | Path to a TLA+ module containing structured `THEOREM` / `PROOF` blocks. |
+
+| Options | Default | What it does |
+| --- | --- | --- |
+| `--bits <bits>` | `16` | Bit-vector width used by the in-process FormalSAT SMT backend. |
+
+
+## `fcheck lsp`
+
+Run the JSON-RPC 2.0 Language Server for TLA+, PlusCal, TLAPS, and SMT-LIB 2 over stdio.
+
+`fcheck lsp`
 
 
 ## `fcheck check`

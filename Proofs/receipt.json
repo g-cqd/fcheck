@@ -6,52 +6,104 @@
   ],
   "citations" : [
     {
-      "codeFingerprint" : "35c5b47d4b4d07697217b68fcbce116247fb734b3e3e99e109bfdbde5c543b53",
+      "codeFingerprint" : "2367ceb653f8b20d1e85a5a5340c7cbbde03fabd2a38c47d3cd0ec05b4ab2d60",
+      "declaration" : "AemiFormalEngine",
+      "line" : 18,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "tla:WorkerPool!Safe",
+      "role" : "realizes"
+    },
+    {
+      "codeFingerprint" : "4b44b7a75f6e699574bc00fe5528c5af542545d64656ad6cd0b5ade279ecea4d",
       "declaration" : "AemiFormalEngine.clampedMaxStates(_:)",
-      "line" : 84,
+      "line" : 293,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:clampedMaxStates",
       "role" : "realizes",
       "statementFingerprint" : "6176b224321842ad345bed4c61a50cc399d40fcd8f09d9e4557a445f011b90ef"
     },
     {
-      "codeFingerprint" : "8b679568a6551bfef67110b3676b86141ffe14a6b43883a939f82075c3e1e3f0",
+      "codeFingerprint" : "a274365898bcb3d593e9232ac48c826d31c1fb05b0edc3821eea26b653ac9124",
       "declaration" : "AemiFormalEngine.clampedExportBytes(_:)",
-      "line" : 99,
+      "line" : 306,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:clampedExportBytes",
       "role" : "realizes",
       "statementFingerprint" : "f05aa6f8388bb60a0e8dffccef5b00515353fefbb2a372dd876ba89de002f099"
     },
     {
-      "codeFingerprint" : "6420a385da0ae3d29d0555241974ad417b9779d9d6e4c4caed230246799db7a6",
+      "codeFingerprint" : "d2f81119ecb198b6b118f767c0b8cb2e56f517cf0d0ea8e041c555fd2508c681",
       "declaration" : "AemiFormalEngine.effectiveWorkers(requested:)",
-      "line" : 114,
+      "line" : 319,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:effectiveWorkers",
       "role" : "realizes",
       "statementFingerprint" : "dc3f63b70703b97e4bb97a25b04d4faed2c60dde0f13251e0a1f550d89ef27fd"
     },
     {
-      "codeFingerprint" : "5ccc4bfc4a4957e3704f59ee9d45889c8ec5af5ef1c88607c7db0d21c8e17979",
+      "codeFingerprint" : "a2dcd96a4eada531de7f5b5246d0f93508e4a64bad5f5a536df22bdc45c74cd9",
       "declaration" : "AemiFormalEngine.shouldRunParallel(workers:declarationCount:)",
-      "line" : 129,
+      "line" : 332,
       "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
       "reference" : "smt2:shouldRunParallel",
       "role" : "realizes",
       "statementFingerprint" : "41e8c3358fe9c255fd109fb84978e2be658b6904df60eb22653af146c0dec148"
     },
     {
-      "codeFingerprint" : "94f63ebafadbb5e323f86cc3b067880de96b56f8329f5f12232f825cf5202d8b",
+      "codeFingerprint" : "4d751d3d855bf1ba0def5214b414bef4e814850f1fc3d7c7f060dd3858fb1612",
+      "declaration" : "AemiFormalEngine.clampedSymbolicBitWidth(_:)",
+      "line" : 342,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:clampedSymbolicBitWidth",
+      "role" : "realizes",
+      "statementFingerprint" : "c110cd0cae41ea71a321904356f32bb67c4b385556eeedf9bbfc551c8a5ad264"
+    },
+    {
+      "codeFingerprint" : "125886814a1f7ab7a1a676f11d5d6795ac45edf429aa428b049411975a6261f0",
+      "declaration" : "AemiFormalEngine.clampedSymbolicDepth(_:)",
+      "line" : 351,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:clampedSymbolicDepth",
+      "role" : "realizes",
+      "statementFingerprint" : "7b9c25107bf58e11e3d5bef58288ea7c4ab808a790cf3561345e501b735fe7f1"
+    },
+    {
+      "codeFingerprint" : "ffd57b5cfa7ec79c3e2e7774973e99806d5b6ea0e4dc4126d09fc4a6a50c47af",
+      "declaration" : "AemiFormalEngine.clampedTLAPSBits(_:)",
+      "line" : 360,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:clampedTLAPSBits",
+      "role" : "realizes",
+      "statementFingerprint" : "c110cd0cae41ea71a321904356f32bb67c4b385556eeedf9bbfc551c8a5ad264"
+    },
+    {
+      "codeFingerprint" : "f86ebd87d4338cacfaf3ccd28c1dfc8a90243de587fa92388239fd9692d586e5",
+      "declaration" : "AemiFormalEngine.isAllTLAPSProved(total:proved:omitted:failed:)",
+      "line" : 369,
+      "path" : "Sources/FCheckCore/Proofs/AemiFormalEngine.swift",
+      "reference" : "smt2:isAllTLAPSProved",
+      "role" : "realizes",
+      "statementFingerprint" : "9fd805b87b3366d85d438b070690228a3a9977f8a746fa2a216e1faa9c11dc4b"
+    },
+    {
+      "codeFingerprint" : "fcc815fe58d0f5e04dee4ab646b6d488529f87e9e0f51a0829ad9d7fe75f7563",
+      "declaration" : "VerificationReceipt",
+      "line" : 9,
+      "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
+      "reference" : "tla:VerifyPipeline!Safe",
+      "role" : "realizes"
+    },
+    {
+      "codeFingerprint" : "e75c2149be425c07f62d8e979e9414e09b6bbdca4a47c8aeb7ec73d89e294fbf",
       "declaration" : "VerificationReceipt.isReceiptVerifiedRank(_:)",
-      "line" : 104,
+      "line" : 105,
       "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
       "reference" : "smt2:isReceiptVerifiedRank",
       "role" : "realizes",
       "statementFingerprint" : "455cceef1c947b760ac89c747c183136669571c194c000b9d08204bf6143c0b4"
     },
     {
-      "codeFingerprint" : "42f2e05cefe8cb5bb234c2d101ee1fca0e6614d4ac074e541582981c226790ca",
+      "codeFingerprint" : "b10e35712e80d0149a76b0e04029c474f2272554b6e97222c0ca6b312df337aa",
       "declaration" : "VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)",
       "line" : 116,
       "path" : "Sources/FCheckCore/Proofs/VerificationReceipt.swift",
@@ -60,7 +112,7 @@
       "statementFingerprint" : "08b9f006d2b6c89d507ef71718ef610662981105f840e743969fc9d6907ef8a8"
     },
     {
-      "codeFingerprint" : "f132f9fc3809f28d156209d426755ec0df9b24f580b25a6d7bf68557843f3d9c",
+      "codeFingerprint" : "78b6e844c8130c525c244b212c47f691b52efa2e76f7a487c3b5065482dd11ed",
       "declaration" : "BitVecVCGen.canDescendDepth(depth:maxDepth:)",
       "line" : 9,
       "path" : "Sources/FCheckCore/Verify/BitVecVCGen.swift",
@@ -69,7 +121,7 @@
       "statementFingerprint" : "ff8156252c1ee86e50280b723c018f54f308357156dc2ae8dd9e799a31948d27"
     },
     {
-      "codeFingerprint" : "daa3919d0404829b34fdc8a4502b206d24e27c5ea60cf5cc3c1ed28280abdaa5",
+      "codeFingerprint" : "622fb6f20d6b931add84501cef13e416ebb3051b76dabf1450d21ef16b88d5f1",
       "declaration" : "SpecType.isSupportedBitWidth(_:)",
       "line" : 65,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
@@ -78,36 +130,36 @@
       "statementFingerprint" : "773f929718018f39605fb5731ca05e640d6e6dfd5c058c2de77a92a9058c27fd"
     },
     {
-      "codeFingerprint" : "c9a728d9f007cfaf3e5af221cd074785c7ed18365fd8080eeedddb589df4f7c6",
+      "codeFingerprint" : "bca276918f9b25c0c0ae512adc0579280dc631a24cdb661447cdef16ee075ad3",
       "declaration" : "SpecType.byteWidthForBits(_:)",
-      "line" : 74,
+      "line" : 77,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
       "reference" : "smt2:byteWidthForBits",
       "role" : "realizes",
       "statementFingerprint" : "fc2a405da7ace6240696f0d3dca2451ea4719c35bceb29e14a4436f0cde70c07"
     },
     {
-      "codeFingerprint" : "ed1e39271340776ea4c79d743987573e525eded1f57b9584950222bc26dccebb",
+      "codeFingerprint" : "74c9ebeb065cfd5db36c3b6bbcdc89ca344abcbd4669c8283da037288e46543e",
       "declaration" : "SpecType.wideningDeltaBits(fromBits:toBits:)",
-      "line" : 85,
+      "line" : 87,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
       "reference" : "smt2:wideningDeltaBits",
       "role" : "realizes",
       "statementFingerprint" : "bdde7c38736098bf61845175d63a9cda93a693761e17d1b6014db4e1ea516a83"
     },
     {
-      "codeFingerprint" : "4703ba62cfc87846935888c73b66a648f40ed9cbe548b8af0567968e2b99d168",
+      "codeFingerprint" : "1dde0fec4d78644b5b59498fc9378e9afb4cf6d550a765a039d463b239d166ff",
       "declaration" : "SpecType.isSafeShiftAmount(_:bits:)",
-      "line" : 98,
+      "line" : 97,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
       "reference" : "smt2:isSafeShiftAmount",
       "role" : "realizes",
       "statementFingerprint" : "cabd7a4f418fac7251e10f1ad6a37529e71591498800b2e853399095be01cc61"
     },
     {
-      "codeFingerprint" : "8e05a2cd04e3af4b2693fdebd5af9be48683c49394a01f2f2d5c93c3d7810c73",
+      "codeFingerprint" : "fe8f762701c096ad2b2a00bbf5e6ea82c221b2e63a298d41a2eb648cd7201d47",
       "declaration" : "SpecType.needsNarrowingRangeCheck(fromBits:toBits:fromSigned:toSigned:)",
-      "line" : 110,
+      "line" : 108,
       "path" : "Sources/FCheckCore/Verify/SpecType.swift",
       "reference" : "smt2:needsNarrowingRangeCheck",
       "role" : "realizes",
@@ -119,9 +171,16 @@
     {
       "mode" : "solver",
       "prover" : "smt2",
-      "solverChecksPassed" : 12,
-      "statementsChecked" : 33,
-      "toolchain" : "z3"
+      "solverChecksPassed" : 16,
+      "statementsChecked" : 44,
+      "toolchain" : "aemiformal"
+    },
+    {
+      "mode" : "model-checker",
+      "prover" : "tla",
+      "solverChecksPassed" : 2,
+      "statementsChecked" : 16,
+      "toolchain" : "aemiformal"
     }
   ],
   "schemaVersion" : 1,
@@ -129,8 +188,9 @@
   "tcbAssumptions" : [
     "Swift compiler (swiftc) and target platform semantics",
     "SwiftSyntax source parser and AST token fingerprinting",
-    "smt2 SMT solver (z3)"
+    "tla explicit-state model checker (aemiformal)",
+    "smt2 SMT solver (aemiformal)"
   ],
   "tool" : "fcheck",
-  "version" : "0.8.0"
+  "version" : "0.9.0"
 }
