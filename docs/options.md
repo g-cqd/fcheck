@@ -113,6 +113,7 @@ Shared groups: Input (`--config`, `--exclude-path`, `--include-regions`, `--excl
 | `--check` |  | Run the in-process AemiFormal TLC model checker on the emitted TLA+ model. |
 | `--por` |  | Enable ample-set Partial-Order Reduction (POR) when checking with `--check`. |
 | `--frontier-only` |  | Release expanded BFS layers every level to reduce RAM on large state spaces. |
+| `--disk-spill <disk-spill>` |  | Spill visited fingerprints and frontier metadata to mmap files inside this directory. |
 | `--symbolic <symbolic>` |  | Run unbounded in-process symbolic verification (`bmc`, `inductive`, `kinduction`, or `ic3`) on an invariant. |
 | `--invariant <invariant>` | `TypeOK` | Invariant name to verify with `--symbolic`. |
 

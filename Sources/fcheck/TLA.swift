@@ -41,6 +41,9 @@ struct TLA: AsyncParsableCommand {
     @Flag(name: .long, help: "Release expanded BFS layers every level to reduce RAM on large state spaces.")
     var frontierOnly = false
 
+    @Option(name: .long, help: "Spill visited fingerprints and frontier metadata to mmap files inside this directory.")
+    var diskSpill: String?
+
     @Option(
         name: .long,
         help: "Run unbounded in-process symbolic verification (bmc, inductive, kinduction, or ic3) on an invariant."
@@ -81,7 +84,8 @@ struct TLA: AsyncParsableCommand {
                 specText: model.module,
                 cfgText: model.config,
                 usePOR: por,
-                frontierOnly: frontierOnly
+                frontierOnly: frontierOnly,
+                diskSpillDirectory: diskSpill
             )
             write(
                 "\(ToolInfo.name) tla: \(outcome.detail) (\(outcome.distinctStates) states, \(outcome.transitionsChecked) transitions, diameter \(outcome.diameter), porReductions \(outcome.ampleReductions))\n",

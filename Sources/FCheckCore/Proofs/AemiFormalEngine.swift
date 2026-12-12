@@ -94,7 +94,8 @@ public enum AemiFormalEngine {
         checkDeadlock: Bool = true,
         maxStates: Int = 1_000_000,
         usePOR: Bool = false,
-        frontierOnly: Bool = false
+        frontierOnly: Bool = false,
+        diskSpillDirectory: String? = nil
     ) async -> TLAOutcome {
         do {
             var budget = Budget(maxSteps: 50_000_000, maxDepth: 2048, maxStates: clampedMaxStates(maxStates))
@@ -107,6 +108,13 @@ public enum AemiFormalEngine {
                 let por = try TLCChecker.checkWithPOR(module: module, config: config, budget: &budget)
                 safety = por.result
                 ampleReductions = por.ampleReductions
+            } else if let spillDir = diskSpillDirectory {
+                safety = try TLCChecker.checkDiskSpilled(
+                    module: module,
+                    config: config,
+                    spillDirectory: spillDir,
+                    budget: &budget
+                )
             } else if frontierOnly && workers > 1 {
                 safety = try await TLCChecker.checkFrontierOnlyParallel(
                     module: module,
