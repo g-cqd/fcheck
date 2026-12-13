@@ -17,7 +17,12 @@
       "/Package.swift",
       "Sources/**",
       "Tests/FCheckCoreTests/*.swift"
-    ]
+    ],
+    "rules": {
+      "presets": [
+        "no-gcd"
+      ]
+    }
   },
   "release": {
     "executables": [
@@ -26,22 +31,10 @@
   },
   "commands": [
     {
-      "id": "no-gcd",
-      "run": "Scripts/no-gcd.sh",
-      "after": "quality",
-      "title": "Quality · GCD Ban"
-    },
-    {
       "id": "self-analysis",
       "run": "swift run fcheck check Sources",
       "after": "linux-debug",
       "title": "Quality · Self Analysis"
-    },
-    {
-      "id": "determinism",
-      "run": "swift build --product fcheck && Scripts/determinism.sh \"$(swift build --show-bin-path)/fcheck\" Sources",
-      "after": "linux-debug",
-      "title": "Quality · Determinism"
     },
     {
       "id": "doc-options",
@@ -56,6 +49,25 @@
         ".ci/action.json"
       ],
       "os": "linux"
+    },
+    {
+      "id": "determinism",
+      "title": "Quality · Determinism",
+      "after": "linux-debug",
+      "determinism": {
+        "executable": "fcheck",
+        "arguments": [
+          "check",
+          "--format",
+          "json",
+          "--no-cache",
+          "--relative-to",
+          "."
+        ],
+        "paths": [
+          "Sources"
+        ]
+      }
     }
   ],
   "localChecks": [
