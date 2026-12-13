@@ -1,5 +1,4 @@
 // swift-tools-version: 6.4
-import CompilerPluginSupport
 import PackageDescription
 
 let strictSwiftSettings: [SwiftSetting] = [
@@ -36,23 +35,17 @@ let package = Package(
             url: "https://github.com/g-cqd/AemiFormal.git",
             from: "1.0.0"
         ),
+        .package(
+            url: "https://github.com/g-cqd/Contracts.git",
+            from: "0.1.0"
+        ),
     ],
     targets: [
-        .macro(
-            name: "FCheckMacros",
-            dependencies: [
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-                .product(name: "SwiftParser", package: "swift-syntax"),
-                .product(name: "SwiftDiagnostics", package: "swift-syntax"),
-                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
-            ],
-            swiftSettings: strictSwiftSettings
-        ),
         .target(
             name: "FCheckContracts",
-            dependencies: ["FCheckMacros"],
+            dependencies: [
+                .product(name: "Contracts", package: "Contracts")
+            ],
             swiftSettings: strictSwiftSettings
         ),
         .target(
@@ -115,19 +108,6 @@ let package = Package(
                 .product(name: "ProjectModel", package: "AnalyzerKit"),
             ],
             exclude: ["Goldens"],
-            swiftSettings: strictSwiftSettings
-        ),
-        .testTarget(
-            name: "FCheckContractsTests",
-            dependencies: [
-                "FCheckContracts",
-                "FCheckMacros",
-                .product(name: "SwiftDiagnostics", package: "swift-syntax"),
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
-                .product(name: "SwiftParser", package: "swift-syntax"),
-            ],
             swiftSettings: strictSwiftSettings
         ),
     ],
