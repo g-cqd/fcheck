@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiFormal.git",
       "state" : {
-        "revision" : "991ac3ca675426385cdf7bd71e04ef8066438c09",
-        "version" : "1.0.1"
+        "revision" : "43624d78694a9dbc254bd4717de68ac9077c6f51",
+        "version" : "1.0.2"
       }
     },
     {
