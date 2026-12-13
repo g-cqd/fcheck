@@ -50,6 +50,22 @@ public enum SpecLowering {
         emitFormalModule(moduleName: moduleName, contracts: contracts, dialect: .rocq)
     }
 
+    /// Lean 4 reserved tokens that must be escaped with French quotes (`«…»`) when emitted as identifiers.
+    private static let leanReservedKeywords: Set<String> = Set(
+        ("abbrev attribute axiom begin by calc class def deriving do elab else end example exists export "
+            + "extends forall from fun have if import in inductive infix infixl infixr instance let local "
+            + "macro macro_rules match mut mutual namespace noncomputable notation opaque open partial "
+            + "postfix prefix private protected rec return scoped section set_option show structure "
+            + "suffices syntax termination_by then theorem universe unsafe variable where with Prop Sort Type").split(
+                separator: " "
+            ).map(String.init)
+    )
+
+    /// Escapes `identifier` for Lean 4 if it collides with a Lean 4 reserved keyword.
+    static func leanIdentifier(_ identifier: String) -> String {
+        leanReservedKeywords.contains(identifier) ? "«\(identifier)»" : identifier
+    }
+
     private static func emitFormalModule(
         moduleName: String,
         contracts: [FunctionContract],
@@ -83,8 +99,9 @@ public enum SpecLowering {
 
         for contract in contracts where contract.hasExplicitSpec {
             let params = contract.parameters.map { param in
+                let name = dialect == .lean ? leanIdentifier(param.name) : param.name
                 let ty = dialect == .lean ? (param.type?.leanType ?? param.typeSpelling) : (param.type?.rocqType ?? "Z")
-                return "(\(param.name) : \(ty))"
+                return "(\(name) : \(ty))"
             }.joined(separator: " ")
             let retType =
                 dialect == .lean
@@ -129,18 +146,19 @@ public enum SpecLowering {
             let liftedBody = liftBodyToLean(contract.body)
         else { return }
 
-        let argNames = contract.parameters.map(\.name).joined(separator: " ")
+        let fnName = leanIdentifier(contract.name)
+        let argNames = contract.parameters.map { leanIdentifier($0.name) }.joined(separator: " ")
         lines.append("/-- Executable Lean 4 model lifted from `\(contract.qualifiedName)`. -/")
-        lines.append("def \(contract.name) \(params) : \(ret.leanType) :=")
+        lines.append("def \(fnName) \(params) : \(ret.leanType) :=")
         lines.append("  \(liftedBody)")
         lines.append("")
         if !contract.ensures.isEmpty {
             lines.append("/-- Kernel-checked functional specification theorem for `\(contract.qualifiedName)`. -/")
             lines.append("theorem \(contract.name)_spec \(params) :")
             lines.append(
-                "    \(contract.name)_pre \(argNames) → \(contract.name)_post \(argNames) (\(contract.name) \(argNames)) := by"
+                "    \(contract.name)_pre \(argNames) → \(contract.name)_post \(argNames) (\(fnName) \(argNames)) := by"
             )
-            lines.append("  unfold \(contract.name)_pre \(contract.name)_post \(contract.name)")
+            lines.append("  unfold \(contract.name)_pre \(contract.name)_post \(fnName)")
             lines.append("  bv_decide")
             lines.append("")
         }

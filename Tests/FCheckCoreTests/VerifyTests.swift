@@ -402,6 +402,24 @@ import Testing
         #expect(checks.contains("safeDiv(a, by: b)"))
     }
 
+    @Test func `SpecLowering escapes Lean 4 reserved keywords in function, parameter, and local identifiers`() {
+        let source = """
+            @Spec(requires: "start <= end", ensures: "result >= 0 && result == end - start")
+            func match(start: UInt64, end: UInt64) -> UInt64 {
+                let by = end - start
+                return by
+            }
+            """
+        let contracts = SpecScan(path: "Span.swift", source: Parser.parse(source: source)).contracts
+        let lean = SpecLowering.emitLean(moduleName: "SpanSpec", contracts: contracts)
+        #expect(lean.contains("def match_pre (start : UInt64) («end» : UInt64) : Prop :="))
+        #expect(lean.contains("(start ≤ «end»)"))
+        #expect(lean.contains("def «match» (start : UInt64) («end» : UInt64) : UInt64 :="))
+        #expect(lean.contains("let «by» := («end» - start); «by»"))
+        #expect(lean.contains("unfold match_pre match_post «match»"))
+        #expect(!lean.contains("(end : UInt64)"))
+    }
+
     @Test
     func `CLI fcheck verify and fcheck proofs --verify-smt --receipt work end-to-end`() throws {
         let bin = try #require(Self.findFCheckBinary(), "fcheck binary must be built")

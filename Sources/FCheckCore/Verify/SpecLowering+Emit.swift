@@ -95,7 +95,7 @@ extension SpecLowering {
             let restStr = liftStatementsToLean(rest)
         {
             let initStr = renderExpr(BitVecVCGen.foldOperators(initExpr), dialect: .lean, asProp: false)
-            return "let \(ident) := \(initStr); \(restStr)"
+            return "let \(leanIdentifier(ident)) := \(initStr); \(restStr)"
         }
         let ifExpr: IfExprSyntax? =
             if case .expr(let e) = first.item { e.as(IfExprSyntax.self) } else if case .stmt(let s) = first.item {
@@ -214,8 +214,9 @@ extension SpecLowering {
             }
             return "(\(l) \(mapOperator(op, dialect: dialect, asProp: asProp)) \(r))"
         }
-        if dialect == .lean && asProp && expr.is(DeclReferenceExprSyntax.self) {
-            return "(\(expr.trimmedDescription) = true)"
+        if dialect == .lean, let declRef = expr.as(DeclReferenceExprSyntax.self) {
+            let escaped = leanIdentifier(declRef.baseName.text)
+            return asProp ? "(\(escaped) = true)" : escaped
         }
         return expr.trimmedDescription
     }
