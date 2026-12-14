@@ -66,7 +66,12 @@ enum ProofCLISupport {
         if solver == "aemiformal" || solver == "builtin" || solver == "native" {
             let bytes = try BoundedFileReader.read(path: file, cap: outputLimit)
             let source = String(decoding: bytes, as: UTF8.self)
-            let outcome = AemiFormalEngine.checkSMT(source: source)
+            let seconds = max(1, Int(timeout.components.seconds))
+            let stepBudget = min(50_000_000, seconds * 150_000)
+            let outcome = AemiFormalEngine.checkSMT(source: source, maxSteps: stepBudget)
+            if !outcome.passed, outcome.detail.contains("step") || outcome.detail.contains("LimitError") {
+                return .timedOut(timeout)
+            }
             return .completed(
                 status: outcome.passed ? 0 : 1,
                 stdout: outcome.output,
