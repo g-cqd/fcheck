@@ -100,7 +100,8 @@ struct TLA: AsyncParsableCommand {
                 mode: mode
             )
             write("\(ToolInfo.name) tla --symbolic \(mode): \(sym.detail)\n", to: .standardError)
-            if sym.counterexampleFound { throw ExitCode(ExitStatus.findings.rawValue) }
+            // H6: exit non-zero unless symbolic checking actually PROVED the invariant!
+            if !sym.proved { throw ExitCode(ExitStatus.findings.rawValue) }
         }
     }
 }

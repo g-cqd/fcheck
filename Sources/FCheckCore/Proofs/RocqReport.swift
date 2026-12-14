@@ -15,6 +15,10 @@ public enum RocqNames {
         for module in modules {
             let stripped = stripComments(module.text)
             let sentences = splitSentences(stripped)
+            // H5: track Axiom/Parameter/Hypothesis/Variable/Conjecture declarations introduced
+            // BEFORE each theorem in the same module (so earlier postulates taint theorems that
+            // can invoke them, without spuriously tainting earlier closed theorems!).
+            var priorAxioms: [String] = []
             var index = 0
             while index < sentences.count {
                 let sentence = sentences[index]
@@ -26,8 +30,11 @@ public enum RocqNames {
 
                 var axioms: [String] = []
                 if header.isAxiom {
-                    axioms.append("Axiom:\(fullName)")
+                    let axTag = "Axiom:\(fullName)"
+                    axioms.append(axTag)
+                    priorAxioms.append(axTag)
                 } else if header.isProofBearing {
+                    axioms.append(contentsOf: priorAxioms)
                     // Scan forward until `Qed`, `Defined`, or `Admitted`.
                     var cursor = index + 1
                     while cursor < sentences.count {
@@ -81,7 +88,8 @@ public enum RocqNames {
             return Header(kind: "theorem", name: name, isAxiom: false, isProofBearing: true)
         case "Definition", "Fixpoint", "CoFixpoint", "Record", "Inductive", "CoInductive":
             return Header(kind: "def", name: name, isAxiom: false, isProofBearing: false)
-        case "Axiom", "Axioms", "Parameter", "Parameters", "Conjecture", "Hypothesis":
+        case "Axiom", "Axioms", "Parameter", "Parameters", "Conjecture", "Hypothesis", "Hypotheses", "Variable",
+            "Variables":
             return Header(kind: "axiom", name: name, isAxiom: true, isProofBearing: false)
         default:
             return nil

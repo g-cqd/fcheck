@@ -122,6 +122,7 @@ struct Proofs: AsyncParsableCommand {
                     prover: "lean",
                     mode: "kernel",
                     toolchain: toolchain,
+                    verificationPath: "lean-kernel",
                     statementsChecked: leanFactMap.declarations.count
                 )
             )
@@ -133,6 +134,7 @@ struct Proofs: AsyncParsableCommand {
                 .init(
                     prover: "rocq",
                     mode: "syntax",
+                    verificationPath: "syntax-only",
                     statementsChecked: rocqFactMap.declarations.count
                 )
             )
@@ -148,6 +150,7 @@ struct Proofs: AsyncParsableCommand {
                         prover: "tla",
                         mode: "model-checker",
                         toolchain: tla.checker ?? "aemiformal",
+                        verificationPath: "explicit-bfs",
                         statementsChecked: tlaFactMap.declarations.count,
                         solverChecksPassed: passed
                     )
@@ -157,6 +160,7 @@ struct Proofs: AsyncParsableCommand {
                     .init(
                         prover: "tla",
                         mode: "syntax",
+                        verificationPath: "syntax-only",
                         statementsChecked: tlaFactMap.declarations.count
                     )
                 )
@@ -171,6 +175,7 @@ struct Proofs: AsyncParsableCommand {
                     prover: "lean-replay",
                     mode: "independent-kernel",
                     toolchain: "aemiformal",
+                    verificationPath: "independent-lean-kernel",
                     statementsChecked: 1,
                     solverChecksPassed: replayFindings.isEmpty ? 1 : 0
                 )
@@ -209,7 +214,12 @@ struct Proofs: AsyncParsableCommand {
                     guard citedStems.isEmpty || citedStems.contains(stem) else { continue }
                     let header = SMT2SpecHeader.parse(text)
                     let result = try await runSMTSolver(solverName, file: file, timeout: smt2.timeout)
-                    switch SMT2Verdict.evaluate(output: result.output, exitStatus: result.status, header: header) {
+                    switch SMT2Verdict.evaluate(
+                        output: result.output,
+                        exitStatus: result.status,
+                        header: header,
+                        requireNonVacuity: true
+                    ) {
                     case .passed:
                         passedCount += 1
                     case .failed(let reason):
@@ -229,6 +239,7 @@ struct Proofs: AsyncParsableCommand {
                         prover: "smt2",
                         mode: "solver",
                         toolchain: solverName,
+                        verificationPath: solverName == "aemiformal" ? "in-process-formalsat" : "external-solver",
                         statementsChecked: smtFactMap.declarations.count,
                         solverChecksPassed: passedCount
                     )
@@ -264,24 +275,28 @@ struct Proofs: AsyncParsableCommand {
                 facts: facts,
                 lock: lock
             ) + extraFindings
+        let cwd = FileManager.default.currentDirectoryPath
+        let basePrefix = base.hasSuffix("/") ? base : base + "/"
+        let receiptRoot =
+            annotations.allSatisfy({ $0.path.hasPrefix(basePrefix) }) ? base : cwd
+        let receiptValue = VerificationReceipt.make(
+            annotations: annotations,
+            configuration: proofs,
+            facts: facts,
+            provers: proverSummaries,
+            findings: findings,
+            rootPath: receiptRoot
+        )
         if let receiptPath = receipt {
-            let cwd = FileManager.default.currentDirectoryPath
-            let basePrefix = base.hasSuffix("/") ? base : base + "/"
-            let receiptRoot =
-                annotations.allSatisfy({ $0.path.hasPrefix(basePrefix) }) ? base : cwd
-            let receiptValue = VerificationReceipt.make(
-                annotations: annotations,
-                configuration: proofs,
-                facts: facts,
-                provers: proverSummaries,
-                findings: findings,
-                rootPath: receiptRoot
-            )
             writeJSON(receiptValue, to: receiptPath, label: "receipt")
             note("fcheck: wrote verification receipt (\(receiptValue.status.rawValue)) to \(receiptPath)")
         }
         report(findings, annotations: annotations)
-        let failing = findings.contains { $0.severity == .error || (strict && $0.severity == .warning) }
+        // H5: under `--strict`, a `tainted` receipt (e.g. syntax-only prover like Rocq/TLA without
+        // live execution) MUST exit non-zero!
+        let failing =
+            findings.contains { $0.severity == .error || (strict && $0.severity == .warning) }
+            || (strict && receiptValue.status != .verified)
         if failing { throw ExitCode(ExitStatus.findings.rawValue) }
     }
 

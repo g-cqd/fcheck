@@ -20,25 +20,37 @@ public struct VerificationReceipt: Codable, Sendable, Equatable {
     public struct ProverSummary: Codable, Sendable, Equatable {
         /// `lean`, `rocq`, `smt2`, `tla`.
         public var prover: String
-        /// `kernel` (Lean/Rocq kernel), `solver` (Z3/CVC5), or `syntax` (source-only index).
+        /// `kernel` (Lean/Rocq kernel), `solver` (Z3/CVC5/AemiFormal), `model-checker`, or `syntax` (source-only index).
         public var mode: String
-        /// Pinned toolchain string when available (e.g. `leanprover/lean4:v4.21.0`).
+        /// Pinned toolchain string or solver name when available (e.g. `leanprover/lean4:v4.21.0`, `aemiformal`).
         public var toolchain: String?
+        /// Exact verification path (`fast`, `certified-rup`, `external`, `explicit-bfs`, `por`, `syntax-only`) (H8).
+        public var verificationPath: String?
+        /// Effective bit-width when bounded bit-vector arithmetic is used (`nil` when unbounded) (H8).
+        public var bitWidth: Int?
+        /// Reductions enabled (e.g. `["POR"]`) (H8).
+        public var reductions: [String]?
         /// Number of declared statements indexed or verified.
         public var statementsChecked: Int
-        /// Number of specs whose solver checks passed (SMT2).
+        /// Number of specs whose solver checks passed (SMT2/TLA).
         public var solverChecksPassed: Int?
 
         public init(
             prover: String,
             mode: String,
             toolchain: String? = nil,
+            verificationPath: String? = nil,
+            bitWidth: Int? = nil,
+            reductions: [String]? = nil,
             statementsChecked: Int,
             solverChecksPassed: Int? = nil
         ) {
             self.prover = prover
             self.mode = mode
             self.toolchain = toolchain
+            self.verificationPath = verificationPath
+            self.bitWidth = bitWidth
+            self.reductions = reductions
             self.statementsChecked = statementsChecked
             self.solverChecksPassed = solverChecksPassed
         }

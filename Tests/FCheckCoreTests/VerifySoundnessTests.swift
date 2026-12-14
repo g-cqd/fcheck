@@ -247,4 +247,48 @@ struct VerifySoundnessTests {
             """
         #expect(try Self.verifySource(rawIdent).failed == 1)
     }
+
+    @Test("H4 & H5: SMT2Verdict rejects pure expect:sat and missing non-vacuity; Rocq flags Parameter/Variable")
+    func h4AndH5ProofsAndRocqHardening() {
+        let pureSat = SMT2SpecHeader.parse("; expect: sat\n(check-sat)")
+        if case .failed = SMT2Verdict.evaluate(output: "sat\n", exitStatus: 0, header: pureSat, requireNonVacuity: true)
+        {
+            // expected
+        } else {
+            Issue.record("pure `; expect: sat` must be rejected")
+        }
+
+        let noWitness = SMT2SpecHeader.parse("; id: vacuous\n(assert false)\n(check-sat)")
+        if case .failed = SMT2Verdict.evaluate(
+            output: "unsat\n",
+            exitStatus: 0,
+            header: noWitness,
+            requireNonVacuity: true
+        ) {
+            // expected
+        } else {
+            Issue.record("missing non-vacuity witness must be rejected when requireNonVacuity == true")
+        }
+
+        let valid = SMT2SpecHeader.parse("; expect: unsat sat\n")
+        if case .passed(_, let nonVacuous) = SMT2Verdict.evaluate(
+            output: "unsat\nsat\n",
+            exitStatus: 0,
+            header: valid,
+            requireNonVacuity: true
+        ) {
+            #expect(nonVacuous)
+        } else {
+            Issue.record("unsat + sat witness should pass")
+        }
+
+        let rocqSrc = """
+            Parameter cheat : forall A : Prop, A.
+            Theorem zero_eq_one : 0 = 1.
+            Proof. apply cheat. Qed.
+            """
+        let facts = RocqNames.facts(modules: [("Thm", rocqSrc)])
+        let thm = facts.declarations["Thm.zero_eq_one"]
+        #expect(thm?.axioms?.contains("Axiom:Thm.cheat") == true)
+    }
 }

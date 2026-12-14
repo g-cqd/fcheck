@@ -108,23 +108,23 @@ public enum BitVecVCGen {
 
         let logic = builder.usesArrays ? "QF_ABV" : "QF_BV"
         var obligations: [ProofObligation] = []
-        if !preconditionTerms.isEmpty || !structuralAssumptions.isEmpty {
-            obligations.append(
-                ProofObligation(
-                    id: "\(contract.name)_non_vacuity",
-                    kind: .nonVacuity,
-                    description: "preconditions of `\(contract.qualifiedName)` are satisfiable (non-vacuous)",
-                    smt2: renderSingleQuery(
-                        logic: logic,
-                        headerComment: "non-vacuity check for \(contract.qualifiedName)",
-                        decls: builder.extraDecls,
-                        assertions: ["(assert \(preConj))"],
-                        getModel: false
-                    ),
-                    expected: "sat"
-                )
+        // H4: ALWAYS emit a non-vacuity `sat` witness obligation even when preconditions are trivial,
+        // so emitted `.smt2` files always have `; expect: sat unsat ...` and pass strict non-vacuity checks!
+        obligations.append(
+            ProofObligation(
+                id: "\(contract.name)_non_vacuity",
+                kind: .nonVacuity,
+                description: "preconditions of `\(contract.qualifiedName)` are satisfiable (non-vacuous)",
+                smt2: renderSingleQuery(
+                    logic: logic,
+                    headerComment: "non-vacuity check for \(contract.qualifiedName)",
+                    decls: builder.extraDecls,
+                    assertions: ["(assert \(preConj))"],
+                    getModel: false
+                ),
+                expected: "sat"
             )
-        }
+        )
 
         for (idx, check) in builder.checks.enumerated() {
             obligations.append(

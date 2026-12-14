@@ -49,12 +49,17 @@ public enum SMT2Verdict {
 
     /// Checks raw solver stdout/stderr and exit code against `header.expected`.
     ///
-    /// When `header.expected` is empty, every `(check-sat)` answer must be `unsat`.
-    /// When `header.expected` is non-empty, answers must match it element-for-element.
+    /// - When `header.expected` is empty, every `(check-sat)` answer must be `unsat`, AND if
+    ///   `requireNonVacuity` is true (default for `fcheck proofs --verify-smt`), at least one
+    ///   `sat` non-vacuity witness must be declared via `; expect:` (H4 / FP-1).
+    /// - When `header.expected` is non-empty, answers must match it element-for-element, AND
+    ///   `header.expected` must contain at least one `unsat` safety obligation (a pure `; expect: sat`
+    ///   file proves nothing!).
     public static func evaluate(
         output: String,
         exitStatus: Int32,
-        header: SMT2SpecHeader
+        header: SMT2SpecHeader,
+        requireNonVacuity: Bool = false
     ) -> Outcome {
         guard exitStatus == 0 else {
             let snippet = output.split(whereSeparator: \.isNewline).prefix(3).joined(separator: " | ")
@@ -72,10 +77,22 @@ public enum SMT2Verdict {
             return .failed(reason: "solver returned undecided or error output: `\(invalid)`")
         }
         if !header.expected.isEmpty {
+            guard header.expected.contains("unsat") else {
+                return .failed(
+                    reason:
+                        "`; expect: \(header.expected.joined(separator: " "))` declares no `unsat` safety obligation (pure `sat` proves nothing)"
+                )
+            }
             guard answers == header.expected else {
                 return .failed(
                     reason:
                         "expected verdicts [\(header.expected.joined(separator: ", "))], got [\(answers.joined(separator: ", "))]"
+                )
+            }
+            if requireNonVacuity && !header.hasNonVacuityWitness {
+                return .failed(
+                    reason:
+                        "missing non-vacuity `sat` witness in `; expect:` (add a reachable `sat` query to prove premises are satisfiable)"
                 )
             }
             return .passed(answers: answers, nonVacuous: header.hasNonVacuityWitness)
@@ -84,6 +101,12 @@ public enum SMT2Verdict {
             return .failed(
                 reason:
                     "query #\(counterexampleIndex + 1) returned `sat` (counterexample found; if intentional non-vacuity witness, declare `; expect:`)"
+            )
+        }
+        if requireNonVacuity {
+            return .failed(
+                reason:
+                    "specification has no `; expect:` non-vacuity `sat` witness (vacuous `(assert false)` cannot be distinguished from a valid proof)"
             )
         }
         return .passed(answers: answers, nonVacuous: false)
