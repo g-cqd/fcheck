@@ -597,4 +597,23 @@ import Testing
             }
         }
     }
+
+    @Test func `F01: in-process AemiFormal solver refutes signed-bound plus equality false contracts`() throws {
+        let source = """
+            @Spec(requires: ["b <= 10", "a == b"], ensures: "result >= 0")
+            func f(_ a: Int32, _ b: Int32) -> Int32 {
+                return a
+            }
+
+            @Spec(requires: ["Int32(bitPattern: b) <= 10", "a <= b"], ensures: "result <= 255")
+            func g(_ a: UInt32, _ b: UInt32) -> UInt32 {
+                return a
+            }
+            """
+        for name in ["f", "g"] {
+            let results = try Self.verifyAll(source, targetName: name)
+            let post = try #require(results.first { $0.ob.kind == .postcondition })
+            #expect(post.verdict == "sat", "\(name) postcondition must be refutable, got \(post.raw)")
+        }
+    }
 }
