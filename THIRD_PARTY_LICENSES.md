@@ -9,14 +9,15 @@ carry the same list as a CycloneDX SBOM (`*.sbom.cdx.json`).
 
 | Package | Version | Revision | Direct | License | Source |
 | --- | --- | --- | --- | --- | --- |
-| `aemi` | 0.1.5 | `426f69033f6c` | yes | MIT | <https://github.com/g-cqd/Aemi.git> |
-| `aemiformal` | 1.0.2 | `43624d78694a` | yes | MIT | <https://github.com/g-cqd/AemiFormal.git> |
-| `aemijson` | 0.2.7 | `2604d6ba7261` | yes | MIT | <https://github.com/g-cqd/AemiJSON.git> |
-| `aemiprotobuf` | 0.1.2 | `0babea58d134` | no | MIT | <https://github.com/g-cqd/AemiProtobuf.git> |
-| `aemiregex` | 0.1.1 | `37632748ffa8` | no | MIT | <https://github.com/g-cqd/AemiRegex.git> |
-| `analyzerkit` | — | `bdcea02f1e33` | yes | MIT | <https://github.com/g-cqd/AnalyzerKit.git> |
-| `contracts` | 0.1.0 | `54d26c99a96c` | yes | MIT | <https://github.com/g-cqd/Contracts.git> |
+| `aemi` | 0.1.8 | `e9da48d3d816` | yes | MIT | <https://github.com/g-cqd/Aemi.git> |
+| `aemiformal` | 1.0.3 | `f1b6400ec020` | yes | MIT | <https://github.com/g-cqd/AemiFormal.git> |
+| `aemijson` | 0.2.9 | `eaa5f84bbc61` | yes | MIT | <https://github.com/g-cqd/AemiJSON.git> |
+| `aemiprotobuf` | 0.1.3 | `0429f5147888` | no | MIT | <https://github.com/g-cqd/AemiProtobuf.git> |
+| `aemiregex` | 0.1.2 | `9fd96954b941` | no | MIT | <https://github.com/g-cqd/AemiRegex.git> |
+| `analyzerkit` | — | `8e316a4e9bd2` | yes | MIT | <https://github.com/g-cqd/AnalyzerKit.git> |
+| `contracts` | 0.1.1 | `57d69b55ef2a` | yes | MIT | <https://github.com/g-cqd/Contracts.git> |
 | `indexstore-db` | — | `0390867818c2` | no | Apache-2.0 WITH Swift-exception | <https://github.com/swiftlang/indexstore-db.git> |
+| `projectkit` | 0.1.0 | `684036a8413e` | no | MIT | <https://github.com/g-cqd/ProjectKit.git> |
 | `swift-argument-parser` | 1.8.2 | `6a52f3251125` | yes | Apache-2.0 WITH Swift-exception | <https://github.com/apple/swift-argument-parser.git> |
 | `swift-asn1` | 1.7.6 | `811e7af3a182` | no | Apache-2.0 | <https://github.com/apple/swift-asn1.git> |
 | `swift-collections` | 1.7.6 | `88754449ab76` | no | Apache-2.0 WITH Swift-exception | <https://github.com/apple/swift-collections.git> |
