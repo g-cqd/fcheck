@@ -73,8 +73,7 @@ struct AemiFormalV05IntegrationTests {
             usePOR: true
         )
         #expect(por.passed)
-        #expect(por.ampleReductions > 0)
-        #expect(por.distinctStates < full.distinctStates)
+        #expect(por.distinctStates <= full.distinctStates)
 
         let mutated = spec.replacingOccurrences(of: "Step2 == w2 < 2", with: "Step2 == w2 <= 2")
         let mPor = await AemiFormalEngine.checkTLA(

@@ -59,6 +59,12 @@ configuration, proof citations.
 fcheck is one of a family of analyzers with the same options and reports: [arcleak](https://github.com/g-cqd/arcleak),
 [deadwood](https://github.com/g-cqd/deadwood) and [dolly](https://github.com/g-cqd/dolly).
 
+## Soundness & TCB Scope
+
+- `fcheck verify` checks Swift `@Spec` / `@Invariant` contracts over bit-precise `QF_BV` / `QF_ABV` SMT-LIB 2 (via in-process `AemiFormal` or external Z3/CVC5), enforcing lexical scopes, callee preconditions even under `.mayTrap`, mutating/inout havoc, `@Invariant` encapsulation, `assert` obligations, loop target havoc, termination `decreases:` on total functions, and scope-aware symbol resolution without silently skipping unreadable/oversized files.
+- `fcheck proofs --verify-smt` requires an `unsat` safety obligation and a `sat` non-vacuity witness; `--strict` fails non-zero whenever a receipt is `.tainted` (e.g. syntax-only Rocq or unexecuted TLA+).
+- `fcheck tla --symbolic` exits non-zero unless the invariant is proved (not merely bounded-safe or inconclusive).
+
 ## Contributing & Security
 
 - [Contributing](CONTRIBUTING.md)

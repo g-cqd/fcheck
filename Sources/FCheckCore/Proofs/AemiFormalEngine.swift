@@ -529,6 +529,8 @@ public enum AemiFormalEngine {
         switch verdict {
         case .ok:
             "ok"
+        case .boundedSafe(let traces, let maxDepth):
+            "bounded-safe (\(traces) traces, max depth \(maxDepth))"
         case .invariantViolated(let name, let trace):
             "invariant-violated: \(name) (trace length \(trace.count))"
         case .deadlock(let trace):
