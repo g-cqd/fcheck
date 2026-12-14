@@ -303,25 +303,69 @@ public struct FunctionContract: Sendable {
 public struct VerificationCatalog: Sendable {
     public var contracts: [FunctionContract]
     public var structs: [String: StructSpec]
+    /// Built-in names (`min`, `max`, `precondition`, `assert`, `Int32`, `+`, `&+`, etc.) shadowed in the corpus (F20).
+    public var shadowedBuiltins: Set<String>
+    /// Non-`@Spec` callables in the corpus, used to prevent cross-type name capture (F20).
+    public var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)]
+    /// Per-struct soundness blockers (property observers/wrappers, computed setters, unencapsulated `@Invariant`s) (F09, F21).
+    public var structIssues: [String: String]
 
-    public init(contracts: [FunctionContract] = [], structs: [StructSpec] = []) {
+    public init(
+        contracts: [FunctionContract] = [],
+        structs: [StructSpec] = [],
+        shadowedBuiltins: Set<String> = [],
+        unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = [],
+        structIssues: [String: String] = [:]
+    ) {
         self.contracts = contracts
         var byName: [String: StructSpec] = [:]
         for s in structs { byName[s.name] = s }
         self.structs = byName
+        self.shadowedBuiltins = shadowedBuiltins
+        self.unannotatedCallables = unannotatedCallables
+        self.structIssues = structIssues
     }
 
+    /// Strict scope-aware callee lookup (F20):
+    /// - Inside `enclosingType`, checks members of `enclosingType` first, then top-level free functions.
+    /// - Outside any type (or when calling unqualified), ONLY resolves top-level free functions
+    ///   (NEVER captures another struct's method of the same name!).
+    /// - If an unannotated callable in the matching scope matches `(callee, arity)`, returns `nil`
+    ///   so verification fails closed rather than binding the wrong `@Spec`.
     public func lookup(callee: String, arity: Int, enclosingType: String? = nil) -> FunctionContract? {
-        if let enclosing = enclosingType,
-            let exact = contracts.first(where: {
+        if let enclosing = enclosingType {
+            let sameType = contracts.filter {
                 $0.enclosingType == enclosing && $0.name == callee && $0.parameters.count == arity
-            })
-        {
-            return exact
+            }
+            if sameType.count == 1 { return sameType[0] }
+            if sameType.count > 1 { return nil }
+            if unannotatedCallables.contains(where: {
+                $0.enclosingType == enclosing && $0.name == callee && $0.arity == arity
+            }) {
+                return nil
+            }
         }
-        return contracts.first {
-            ($0.name == callee || $0.qualifiedName.hasPrefix("\(callee)(")) && $0.parameters.count == arity
+        if callee.contains(".") {
+            let parts = callee.split(separator: ".")
+            if parts.count == 2 {
+                let typeName = String(parts[0])
+                let fnName = String(parts[1])
+                let matches = contracts.filter {
+                    $0.enclosingType == typeName && $0.name == fnName && $0.parameters.count == arity
+                }
+                return matches.count == 1 ? matches[0] : nil
+            }
+            return nil
         }
+        if unannotatedCallables.contains(where: {
+            $0.enclosingType == nil && $0.name == callee && $0.arity == arity
+        }) {
+            return nil
+        }
+        let freeMatches = contracts.filter {
+            $0.enclosingType == nil && $0.name == callee && $0.parameters.count == arity
+        }
+        return freeMatches.count == 1 ? freeMatches[0] : nil
     }
 }
 

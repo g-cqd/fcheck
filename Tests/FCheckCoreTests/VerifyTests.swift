@@ -242,8 +242,8 @@ import Testing
         let source = """
             @Invariant("lo <= hi")
             struct Interval {
-                var lo: Int64
-                var hi: Int64
+                private(set) var lo: Int64
+                private(set) var hi: Int64
 
                 @Spec(requires: "a <= b")
                 init(_ a: Int64, _ b: Int64) {

@@ -107,15 +107,28 @@ struct Verify: AsyncParsableCommand {
         }
         let files = roots.flatMap { Self.swiftFiles($0, root: cwd) }
         var scans: [SpecScan] = []
+        var readErrors: [(path: String, reason: String)] = []
         for file in files {
-            guard let bytes = try? BoundedFileReader.read(path: file, cap: 16 << 20) else { continue }
-            scans.append(SpecScan(path: file, source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))))
+            do {
+                let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
+                scans.append(SpecScan(path: file, source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))))
+            } catch {
+                // F23: never silently drop unreadable or oversized files; report error and exit non-zero!
+                readErrors.append((path: file, reason: "\(error)"))
+            }
         }
         let catalog = SpecScan.catalog(from: scans)
         let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
         let silByFile = auditSil ? try await captureSILByFile(files) : [:]
 
-        var anyFailed = try emitRequestedArtifacts(contracts: verifiable)
+        var anyFailed = !readErrors.isEmpty
+        for err in readErrors {
+            write(
+                "\(err.path):1:1: error: [verify-unreadable] cannot read source file: \(err.reason)\n",
+                to: .standardError
+            )
+        }
+        anyFailed = (try emitRequestedArtifacts(contracts: verifiable)) || anyFailed
         var results: [FunctionResult] = []
         var smtFiles: [String: String] = [:]
 

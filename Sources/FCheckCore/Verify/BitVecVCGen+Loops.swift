@@ -18,6 +18,12 @@ extension BitVecVCGen.Builder {
             )
         }
         let decreasesExpr = macro.arguments.first { $0.label?.text == "decreases" }?.expression
+        // F22: total functions (without `effects: .mayDiverge`) MUST provide a `decreases:` variant!
+        if !contract.mayDiverge && decreasesExpr == nil {
+            throw .unsupported(
+                "`while` loop in total function `\(functionName)` requires `#loopInvariant(..., decreases: <rank>)` (or `effects: .mayDiverge`)"
+            )
+        }
         let remainingBody = CodeBlockItemListSyntax(Array(whileStmt.body.statements.dropFirst()))
 
         let entryInv = try lowerBoolCondition(
@@ -34,7 +40,18 @@ extension BitVecVCGen.Builder {
             )
         )
 
-        let modified = Self.assignedIdentifiers(in: remainingBody).intersection(state.env.keys).sorted()
+        // F10: collect ALL modified state keys — unqualified identifiers, `self.field` writes,
+        // `s.field` writes, and subscript writes `buf[i] = ...`, plus mirror keys (`self.x` <-> `x`)!
+        var modifiedSet = Self.assignedTargets(in: remainingBody)
+        for key in Array(modifiedSet) {
+            if key.hasPrefix("self.") {
+                let bare = String(key.dropFirst(5))
+                if !state.localShadowed.contains(bare) { modifiedSet.insert(bare) }
+            } else if !state.localShadowed.contains(key), state.env["self.\(key)"] != nil {
+                modifiedSet.insert("self.\(key)")
+            }
+        }
+        let modified = modifiedSet.intersection(state.env.keys).sorted()
         let stepEnv = havoc(modified, from: state.env, suffix: "loop")
         let stepInv = try lowerBoolCondition(
             invExpr,
@@ -129,11 +146,22 @@ extension BitVecVCGen.Builder {
         suffix: String
     ) -> [String: BitVecVCGen.TypedTerm] {
         var out = base
+        // Share one fresh symbol between `self.f` and its unshadowed alias `f` so they remain equal!
+        var pairFresh: [String: BitVecVCGen.TypedTerm] = [:]
         for name in names {
-            if let existing = base[name] {
-                let fresh = freshConst(prefix: "\(name)_\(suffix)", type: existing.type)
-                out[name] = BitVecVCGen.TypedTerm(smt: fresh.smt, type: existing.type, lengthSMT: existing.lengthSMT)
+            guard let existing = base[name] else { continue }
+            let canonical = name.hasPrefix("self.") ? String(name.dropFirst(5)) : name
+            let isFieldAlias =
+                (name.hasPrefix("self.") && base[canonical] != nil)
+                || (!name.hasPrefix("self.") && base["self.\(name)"] != nil)
+            if isFieldAlias, let shared = pairFresh[canonical] {
+                out[name] = shared
+                continue
             }
+            let fresh = freshConst(prefix: "\(name)_\(suffix)", type: existing.type)
+            let term = BitVecVCGen.TypedTerm(smt: fresh.smt, type: existing.type, lengthSMT: existing.lengthSMT)
+            out[name] = term
+            if isFieldAlias { pairFresh[canonical] = term }
         }
         return out
     }
@@ -162,25 +190,37 @@ extension BitVecVCGen.Builder {
         return rank
     }
 
-    private static func assignedIdentifiers(in items: CodeBlockItemListSyntax) -> Set<String> {
+    private static func assignedTargets(in items: CodeBlockItemListSyntax) -> Set<String> {
         final class Collector: SyntaxVisitor {
             var names: Set<String> = []
+
+            private func recordLHS(_ expr: ExprSyntax) {
+                if let ident = expr.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                    names.insert(ident)
+                } else if let member = expr.as(MemberAccessExprSyntax.self) {
+                    let base = member.base?.trimmedDescription ?? ""
+                    let prop = member.declName.baseName.text
+                    if !base.isEmpty { names.insert("\(base).\(prop)") }
+                } else if let sub = expr.as(SubscriptCallExprSyntax.self) {
+                    let base = sub.calledExpression.trimmedDescription
+                    if !base.isEmpty { names.insert(base) }
+                }
+            }
+
             override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
                 let elems = Array(node.elements)
-                if elems.count >= 3, let ident = elems[0].as(DeclReferenceExprSyntax.self)?.baseName.text,
+                if elems.count >= 3,
                     elems[1].is(AssignmentExprSyntax.self)
                         || (elems[1].as(BinaryOperatorExprSyntax.self)?.operator.text.hasSuffix("=") == true)
                 {
-                    names.insert(ident)
+                    recordLHS(elems[0])
                 }
                 return .visitChildren
             }
             override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
                 let op = node.operator.trimmedDescription
-                if op == "=" || (op.hasSuffix("=") && !["==", "!=", "<=", ">="].contains(op)),
-                    let ident = node.leftOperand.as(DeclReferenceExprSyntax.self)?.baseName.text
-                {
-                    names.insert(ident)
+                if op == "=" || (op.hasSuffix("=") && !["==", "!=", "<=", ">="].contains(op)) {
+                    recordLHS(node.leftOperand)
                 }
                 return .visitChildren
             }

@@ -10,12 +10,23 @@ extension BitVecVCGen.Builder {
         guard BitVecVCGen.canDescendDepth(depth: depth, maxDepth: Self.maxDepth + 1) else {
             throw .unsupported("nesting depth exceeded \(Self.maxDepth) in `\(functionName)`")
         }
+        // F06: snapshot outer lexical bindings per entry state so `let`/`var` declared inside
+        // nested blocks (if/else/guard/while) cannot overwrite or leak into the enclosing scope.
+        let outerBindings: [[String: BitVecVCGen.TypedTerm]] = states.map(\.env)
+        var declaredInBlock: Set<String> = []
         var current = states
         var finished: [BitVecVCGen.ExecState] = []
         let list = Array(items)
         for (index, item) in list.enumerated() {
             if current.count + finished.count > Self.maxPaths {
                 throw .unsupported("path explosion in `\(functionName)` (> \(Self.maxPaths) paths)")
+            }
+            if case .decl(let decl) = item.item, let varDecl = decl.as(VariableDeclSyntax.self) {
+                for binding in varDecl.bindings {
+                    if let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
+                        declaredInBlock.insert(pattern.identifier.text)
+                    }
+                }
             }
             let isLast = index == list.count - 1
             var next: [BitVecVCGen.ExecState] = []
@@ -27,13 +38,55 @@ extension BitVecVCGen.Builder {
             }
             current = next
         }
+        // Restore shadowed outer bindings and drop block-local bindings on non-returning exits
+        // (while preserving mutations to outer variables and `self.*` fields!).
+        if depth > 0 && !declaredInBlock.isEmpty, let outer = outerBindings.first {
+            for idx in current.indices {
+                for localName in declaredInBlock {
+                    if let prev = outer[localName] {
+                        current[idx].env[localName] = prev
+                    } else {
+                        current[idx].env.removeValue(forKey: localName)
+                    }
+                }
+            }
+        }
         return finished + current
     }
 
-    private mutating func drainCallAssumptions(into state: inout BitVecVCGen.ExecState) {
-        guard !callAssumptions.isEmpty else { return }
-        state.pathCond = BitVecVCGen.smtAnd([state.pathCond] + callAssumptions)
-        callAssumptions.removeAll(keepingCapacity: true)
+    mutating func drainCallAssumptions(into state: inout BitVecVCGen.ExecState) {
+        if !callAssumptions.isEmpty {
+            let guarded = callAssumptions.map { item -> String in
+                item.pathCond == "true" ? item.condition : "(=> \(item.pathCond) \(item.condition))"
+            }
+            state.pathCond = BitVecVCGen.smtAnd([state.pathCond] + guarded)
+            callAssumptions.removeAll(keepingCapacity: true)
+        }
+        if pendingMutatedSelf, let enc = contract.enclosingType, let structSpec = catalog.structs[enc] {
+            for field in structSpec.fields {
+                let fresh = freshConst(prefix: "self_\(field.name)_mut", type: field.type)
+                state.env["self.\(field.name)"] = fresh
+                // Only update unqualified `field.name` if it was NOT shadowed by a local variable
+                // (or if unqualified name currently maps to the old field).
+                if state.env[field.name] != nil && !state.localShadowed.contains(field.name) {
+                    state.env[field.name] = fresh
+                }
+            }
+            pendingMutatedSelf = false
+        }
+        if !pendingMutatedInouts.isEmpty {
+            for name in pendingMutatedInouts.sorted() {
+                if let existing = state.env[name] {
+                    let fresh = freshConst(prefix: "\(name)_inout", type: existing.type)
+                    state.env[name] = BitVecVCGen.TypedTerm(
+                        smt: fresh.smt,
+                        type: existing.type,
+                        lengthSMT: existing.lengthSMT
+                    )
+                }
+            }
+            pendingMutatedInouts.removeAll()
+        }
     }
 
     private func ctx(for state: BitVecVCGen.ExecState, checkTraps: Bool? = nil, depth: Int) -> BitVecVCGen.LowerContext
@@ -67,6 +120,7 @@ extension BitVecVCGen.Builder {
                 )
                 drainCallAssumptions(into: &updated)
                 updated.env[pattern.identifier.text] = val
+                updated.localShadowed.insert(pattern.identifier.text)
             }
             return [updated]
 
@@ -123,13 +177,19 @@ extension BitVecVCGen.Builder {
     ) throws(VCGenError) -> BitVecVCGen.ExecState? {
         let callee = call.calledExpression.trimmedDescription
         guard callee == "precondition" || callee == "assert" else { return nil }
+        // F20: if a user function in the corpus shadows `precondition` or `assert`, fail closed!
+        if catalog.shadowedBuiltins.contains(callee) {
+            throw .unsupported("`\(callee)` is shadowed by a user declaration in corpus")
+        }
         guard let first = call.arguments.first?.expression else { throw .unsupported("`\(callee)` missing condition") }
         let cond = try lowerBoolCondition(first, in: ctx(for: state, depth: depth + 1), context: callee)
-        if !mayTrap {
+        // F11: `assert(...)` is elided in Swift `-O` release builds and MUST ALWAYS be proved as
+        // an obligation (even under `effects: .mayTrap`), never assumed unproved!
+        if callee == "assert" || !mayTrap {
             checks.append(
                 .init(
-                    kind: .trapFreedom,
-                    description: "`\(callee)(\(first.trimmedDescription))` never traps",
+                    kind: callee == "assert" ? .proofAssert : .trapFreedom,
+                    description: "`\(callee)(\(first.trimmedDescription))` holds",
                     pathCond: state.pathCond,
                     condition: cond
                 )
@@ -335,18 +395,37 @@ extension BitVecVCGen.Builder {
         let mirrorKey: String?
         if let ident = lhs.as(DeclReferenceExprSyntax.self)?.baseName.text {
             targetKey = ident
-            mirrorKey = contract.memberKind != .freeOrStatic ? "self.\(ident)" : nil
-        } else if let member = lhs.as(MemberAccessExprSyntax.self), member.base?.trimmedDescription == "self" {
-            targetKey = member.declName.baseName.text
-            mirrorKey = "self.\(targetKey)"
+            // F06: only mirror unqualified writes to `self.<ident>` when `<ident>` is NOT a local variable!
+            let isField =
+                contract.memberKind != .freeOrStatic
+                && !state.localShadowed.contains(ident)
+                && (state.env["self.\(ident)"] != nil
+                    || contract.enclosingType.flatMap {
+                        catalog.structs[$0]?.fields.contains(where: { $0.name == ident })
+                    } == true)
+            mirrorKey = isField ? "self.\(ident)" : nil
+        } else if let member = lhs.as(MemberAccessExprSyntax.self) {
+            let base = member.base?.trimmedDescription ?? ""
+            let prop = member.declName.baseName.text
+            if base == "self" {
+                targetKey = "self.\(prop)"
+                mirrorKey = state.localShadowed.contains(prop) ? nil : prop
+            } else if state.env["\(base).\(prop)"] != nil {
+                // F06/c25: struct parameter field write `s.n = ...`
+                targetKey = "\(base).\(prop)"
+                mirrorKey = nil
+            } else {
+                return nil
+            }
         } else {
             return nil
         }
 
+        let fieldBaseName = targetKey.hasPrefix("self.") ? String(targetKey.dropFirst(5)) : targetKey
         let expectedFieldType =
             state.env[targetKey]?.type
             ?? contract.enclosingType.flatMap {
-                catalog.structs[$0]?.fields.first(where: { $0.name == targetKey })?.type
+                catalog.structs[$0]?.fields.first(where: { $0.name == fieldBaseName })?.type
             }
         var updated = state
         let rhsVal = try lower(

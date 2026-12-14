@@ -6,12 +6,23 @@ public struct SpecScan: Sendable {
     public var structs: [StructSpec] = []
     public var invariants: [(type: String, condition: String, path: String, line: Int)] = []
 
+    /// A scanned Swift declaration that shadows a built-in, standard operator, or stdlib type (F20).
+    public var shadowedBuiltins: Set<String> = []
+    /// Non-`@Spec` free functions / methods scanned across the corpus so unqualified calls never
+    /// falsely resolve to an unrelated type's `@Spec` method (F20).
+    public var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = []
+    /// Structs whose stored properties are not fully encapsulated or have unsupported property features (F09, F21).
+    public var structIssues: [String: String] = [:]
+
     public init(path: String, source: SourceFileSyntax) {
         let converter = SourceLocationConverter(fileName: path, tree: source)
         let collector = Collector(path: path, converter: converter)
         collector.walk(source)
         self.structs = collector.structs
         self.invariants = collector.invariants
+        self.shadowedBuiltins = collector.shadowedBuiltins
+        self.unannotatedCallables = collector.unannotatedCallables
+        self.structIssues = collector.structIssues
         self.contracts = Self.resolveStructTypes(collector.contracts, known: Set(collector.structs.map(\.name)))
     }
 
@@ -19,7 +30,21 @@ public struct SpecScan: Sendable {
     public static func catalog(from scans: [SpecScan]) -> VerificationCatalog {
         let structs = scans.flatMap(\.structs)
         let contracts = resolveStructTypes(scans.flatMap(\.contracts), known: Set(structs.map(\.name)))
-        return VerificationCatalog(contracts: contracts, structs: structs)
+        var shadowed: Set<String> = []
+        var unannotated: [(name: String, arity: Int, enclosingType: String?)] = []
+        var issues: [String: String] = [:]
+        for s in scans {
+            shadowed.formUnion(s.shadowedBuiltins)
+            unannotated.append(contentsOf: s.unannotatedCallables)
+            for (k, v) in s.structIssues { issues[k] = v }
+        }
+        return VerificationCatalog(
+            contracts: contracts,
+            structs: structs,
+            shadowedBuiltins: shadowed,
+            unannotatedCallables: unannotated,
+            structIssues: issues
+        )
     }
 
     private static func resolveStructTypes(_ contracts: [FunctionContract], known: Set<String>) -> [FunctionContract] {
@@ -38,17 +63,50 @@ public struct SpecScan: Sendable {
     }
 
     private final class Collector: SyntaxVisitor {
+        static let trackedBuiltinNames: Set<String> = [
+            "min", "max", "precondition", "assert", "implies", "old",
+            "Bool", "Int", "Int64", "Int32", "Int16", "Int8", "UInt", "UInt64", "UInt32", "UInt16", "UInt8", "Void",
+            "Array", "Span", "MutableSpan", "InlineArray",
+            "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "&<<", "&>>",
+            "==", "!=", "<", "<=", ">", ">=", "&&", "||", "!", "~",
+        ]
+        static let trackedOperators: Set<String> = [
+            "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "&<<", "&>>",
+            "==", "!=", "<", "<=", ">", ">=", "&&", "||", "!", "~",
+        ]
+        static let trackedScalarTypes: Set<String> = [
+            "Bool", "Int", "Int64", "Int32", "Int16", "Int8",
+            "UInt", "UInt64", "UInt32", "UInt16", "UInt8",
+        ]
+        static let compilerAttributes: Set<String> = [
+            "usableFromInline", "inlinable", "inline", "available", "discardableResult",
+            "MainActor", "Sendable", "unchecked", "preconcurrency", "objc", "nonobjc",
+            "convention", "escaping", "autoclosure", "Spec", "Invariant", "Pure", "Proof",
+            "frozen", "warn_unqualified_access", "backDeployed", "spi", "testable",
+        ]
+
         let path: String
         let converter: SourceLocationConverter
         var scope: [String] = []
         var structs: [StructSpec] = []
         var invariants: [(type: String, condition: String, path: String, line: Int)] = []
         var contracts: [FunctionContract] = []
+        var shadowedBuiltins: Set<String> = []
+        var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = []
+        var structIssues: [String: String] = [:]
 
         init(path: String, converter: SourceLocationConverter) {
             self.path = path
             self.converter = converter
             super.init(viewMode: .sourceAccurate)
+        }
+
+        override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+            let name = node.name.text
+            if Self.trackedBuiltinNames.contains(name) {
+                shadowedBuiltins.insert(name)
+            }
+            return .skipChildren
         }
 
         override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -61,14 +119,61 @@ public struct SpecScan: Sendable {
             )
             var fields: [StructSpec.Field] = []
             var allScalar = true
+            var hasUnsupportedMember: String?
+            var hasExplicitInit = false
+            var hasUncheckedInit = false
+            var hasExternalMutableVar = false
+
             for member in node.memberBlock.members {
+                if let initDecl = member.decl.as(InitializerDeclSyntax.self) {
+                    hasExplicitInit = true
+                    let hasSpec =
+                        initDecl.attributes.contains { elem in
+                            guard case .attribute(let attr) = elem else { return false }
+                            return isAttribute(attr, named: "Spec")
+                        } || !extractCommentSpec(from: initDecl.leadingTrivia).present == false
+                    if !hasSpec { hasUncheckedInit = true }
+                    continue
+                }
                 guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { continue }
                 if varDecl.modifiers.contains(where: {
                     $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
                 }) {
                     continue
                 }
-                for binding in varDecl.bindings where binding.accessorBlock == nil {
+                let isVar = varDecl.bindingSpecifier.tokenKind == .keyword(.var)
+                let isPrivate = varDecl.modifiers.contains { mod in
+                    let k = mod.name.tokenKind
+                    return k == .keyword(.private) || k == .keyword(.fileprivate)
+                }
+                let hasPropertyWrapper = varDecl.attributes.contains { elem in
+                    guard case .attribute(let attr) = elem else { return false }
+                    let attrName = attr.attributeName.trimmedDescription
+                    return !Self.compilerAttributes.contains(attrName)
+                }
+                for binding in varDecl.bindings {
+                    if let acc = binding.accessorBlock {
+                        switch acc.accessors {
+                        case .accessors(let list):
+                            for item in list {
+                                let spec = item.accessorSpecifier.text
+                                if spec == "willSet" || spec == "didSet" {
+                                    hasUnsupportedMember = "property observer `\(spec)` on `\(typeName)` is unsupported"
+                                } else if spec == "set" || spec == "_modify" {
+                                    hasUnsupportedMember = "computed property setter on `\(typeName)` is unsupported"
+                                }
+                            }
+                        case .getter:
+                            break
+                        }
+                        continue
+                    }
+                    if hasPropertyWrapper {
+                        hasUnsupportedMember = "property wrapper on stored property of `\(typeName)` is unsupported"
+                    }
+                    if isVar && !isPrivate {
+                        hasExternalMutableVar = true
+                    }
                     guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
                         let typeAnn = binding.typeAnnotation,
                         let specType = SpecType.parse(typeAnn.type.trimmedDescription),
@@ -82,6 +187,17 @@ public struct SpecScan: Sendable {
                         )
                     )
                 }
+            }
+            if let issue = hasUnsupportedMember {
+                structIssues[typeName] = issue
+            } else if !invs.isEmpty && (!hasExplicitInit || hasUncheckedInit || hasExternalMutableVar) {
+                let reason =
+                    !hasExplicitInit
+                    ? "`@Invariant` struct `\(typeName)` has a synthesized memberwise initializer that bypasses the invariant (declare a verified `@Spec init` and encapsulate mutable fields as `private`/`private(set)` or `let`)"
+                    : hasUncheckedInit
+                        ? "`@Invariant` struct `\(typeName)` has an unverified `init` without `@Spec`"
+                        : "`@Invariant` struct `\(typeName)` exposes mutable `var` stored properties without `private`/`private(set)` encapsulation"
+                structIssues[typeName] = reason
             }
             if allScalar && !fields.isEmpty {
                 let loc = converter.location(for: node.positionAfterSkippingLeadingTrivia)
@@ -193,6 +309,29 @@ public struct SpecScan: Sendable {
             }
             let comment = extractCommentSpec(from: leadingTrivia)
             let hasExplicitSpec = specAttr != nil || comment.present
+            if !isInit {
+                if Self.trackedBuiltinNames.contains(name) {
+                    if Self.trackedOperators.contains(name) {
+                        // Only flag operator overloads that touch scalar built-in types (Bool/Int*/UInt*);
+                        // Equatable/Comparable `static func == (lhs: MyStruct, rhs: MyStruct)` does NOT shadow scalar ops!
+                        let touchesScalar =
+                            parameters.isEmpty
+                            || parameters.contains(where: {
+                                Self.trackedScalarTypes.contains($0.type.trimmedDescription)
+                            })
+                        if touchesScalar { shadowedBuiltins.insert(name) }
+                    } else if scope.isEmpty {
+                        shadowedBuiltins.insert(name)
+                    }
+                }
+                if !hasExplicitSpec && !isPure {
+                    let isStatic = modifiers.contains(where: {
+                        $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
+                    })
+                    let enc = (scope.isEmpty || isStatic) ? nil : scope.joined(separator: ".")
+                    unannotatedCallables.append((name: name, arity: parameters.count, enclosingType: enc))
+                }
+            }
             guard hasExplicitSpec || isPure else { return }
 
             var requires = comment.requires

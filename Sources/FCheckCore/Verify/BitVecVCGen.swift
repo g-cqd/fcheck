@@ -35,6 +35,26 @@ public enum BitVecVCGen {
                 "unsupported return type `\(contract.returnTypeSpelling)` in `\(contract.qualifiedName)`"
             )
         }
+        // F20: reject shadowed stdlib primitive types used in contract signature
+        for typeSpelling in [contract.returnTypeSpelling] + contract.parameters.map(\.typeSpelling) {
+            let trimmed = trimSpaces(typeSpelling)
+            if catalog.shadowedBuiltins.contains(trimmed) {
+                throw .unsupported("type `\(trimmed)` is shadowed by a user declaration/typealias in corpus")
+            }
+        }
+        // F09 / F21: reject structs with property observers/wrappers/computed setters or unencapsulated invariants
+        // on instance/mutating/initializer members (static pure helper methods don't touch `self`!).
+        if contract.memberKind != .freeOrStatic,
+            let enclosing = contract.enclosingType,
+            let issue = catalog.structIssues[enclosing]
+        {
+            throw .unsupported(issue)
+        }
+        for param in contract.parameters {
+            if case .record(let sName) = param.type, let issue = catalog.structIssues[sName] {
+                throw .unsupported(issue)
+            }
+        }
 
         var builder = Builder(contract: contract, returnType: returnType, catalog: catalog)
         var initialEnv: [String: TypedTerm] = [:]
@@ -55,10 +75,18 @@ public enum BitVecVCGen {
             )
         }
 
+        // Check that `requires` clauses themselves are trap-free under prior preconditions (c24b)!
         var preconditionTerms: [String] = []
         for req in contract.requires {
             let expr = try parseExpression(req, context: "requires")
-            let term = try builder.lower(expr, in: LowerContext(env: initialEnv, pathCond: "true", checkTraps: false))
+            let term = try builder.lower(
+                expr,
+                in: LowerContext(
+                    env: initialEnv,
+                    pathCond: smtAnd(structuralAssumptions + preconditionTerms),
+                    checkTraps: false
+                )
+            )
             guard term.type == .bool else { throw .unsupported("`requires` clause `\(req)` must have type Bool") }
             preconditionTerms.append(term.smt)
         }
@@ -116,6 +144,7 @@ public enum BitVecVCGen {
             )
         }
 
+        let existingChecksCount = builder.checks.count
         if let structSpec = enclosingStruct,
             contract.memberKind == .initializer || contract.memberKind == .mutatingMethod
         {
@@ -126,6 +155,8 @@ public enum BitVecVCGen {
                 label: "type invariant",
                 states: finalStates,
                 bindResult: false,
+                useStructFieldsOnly: true,
+                enclosingStruct: structSpec,
                 logic: logic,
                 builder: &builder,
                 into: &obligations
@@ -138,10 +169,33 @@ public enum BitVecVCGen {
             label: "postcondition",
             states: finalStates,
             bindResult: true,
+            useStructFieldsOnly: false,
+            enclosingStruct: enclosingStruct,
             logic: logic,
             builder: &builder,
             into: &obligations
         )
+        // Emit any trap-freedom checks triggered while lowering postconditions/invariants (c24_ensures_overflow).
+        if builder.checks.count > existingChecksCount {
+            for idx in existingChecksCount..<builder.checks.count {
+                let check = builder.checks[idx]
+                obligations.append(
+                    ProofObligation(
+                        id: "\(contract.name)_\(check.kind.rawValue)_\(idx + 1)",
+                        kind: check.kind,
+                        description: check.description,
+                        smt2: renderSingleQuery(
+                            logic: logic,
+                            headerComment: "\(check.kind.rawValue): \(check.description)",
+                            decls: builder.extraDecls,
+                            assertions: ["(assert (and \(check.pathCond) (not \(check.condition))))"],
+                            getModel: true
+                        ),
+                        expected: "unsat"
+                    )
+                )
+            }
+        }
 
         return GeneratedUnit(
             functionName: contract.name,
@@ -163,6 +217,8 @@ public enum BitVecVCGen {
         label: String,
         states: [ExecState],
         bindResult: Bool,
+        useStructFieldsOnly: Bool,
+        enclosingStruct: StructSpec?,
         logic: String,
         builder: inout Builder,
         into obligations: inout [ProofObligation]
@@ -171,11 +227,45 @@ public enum BitVecVCGen {
             let expr = try parseExpression(clause, context: label)
             var violations: [String] = []
             for state in states {
-                var postEnv = state.env
-                if bindResult, let ret = state.returned { postEnv["result"] = ret }
+                var postEnv: [String: TypedTerm]
+                if useStructFieldsOnly, let structSpec = enclosingStruct {
+                    // F06: evaluate struct @Invariant against `self.<field>` ONLY (never shadowed by locals!)
+                    postEnv = [:]
+                    for field in structSpec.fields {
+                        if let term = state.env["self.\(field.name)"] {
+                            postEnv[field.name] = term
+                            postEnv["self.\(field.name)"] = term
+                        }
+                    }
+                } else {
+                    // F06: evaluate postconditions in parameter + `self.<field>` + `result` scope only!
+                    postEnv = [:]
+                    if let structSpec = enclosingStruct {
+                        for field in structSpec.fields {
+                            if let term = state.env["self.\(field.name)"] {
+                                postEnv[field.name] = term
+                                postEnv["self.\(field.name)"] = term
+                            }
+                        }
+                    }
+                    for param in builder.contract.parameters {
+                        if let term = state.env[param.name] {
+                            postEnv[param.name] = term
+                        }
+                        if case .record(let sName) = param.type, let sSpec = builder.catalog.structs[sName] {
+                            for field in sSpec.fields {
+                                if let fTerm = state.env["\(param.name).\(field.name)"] {
+                                    postEnv["\(param.name).\(field.name)"] = fTerm
+                                }
+                            }
+                        }
+                    }
+                    if bindResult, let ret = state.returned { postEnv["result"] = ret }
+                }
+                // Check for traps inside postcondition/invariant expressions too (c24_ensures_overflow)!
                 let term = try builder.lower(
                     expr,
-                    in: LowerContext(env: postEnv, pathCond: state.pathCond, checkTraps: false)
+                    in: LowerContext(env: postEnv, pathCond: state.pathCond, checkTraps: true)
                 )
                 guard term.type == .bool else { throw .unsupported("\(label) `\(clause)` must have type Bool") }
                 violations.append("(and \(state.pathCond) (not \(term.smt)))")
@@ -244,6 +334,9 @@ public enum BitVecVCGen {
         var env: [String: TypedTerm]
         var pathCond: String
         var returned: TypedTerm?
+        /// Identifiers currently bound by local `let`/`var` declarations (so writes to `x` do NOT
+        /// mirror to `self.x`, and `self.x` mutations do NOT clobber local `x`) (F06).
+        var localShadowed: Set<String> = []
     }
 
     struct PendingCheck {
@@ -266,7 +359,12 @@ public enum BitVecVCGen {
         var initialValues: [String: TypedTerm] = [:]
         var extraDecls: [String] = []
         var checks: [PendingCheck] = []
-        var callAssumptions: [String] = []
+        /// Path-guarded callee postconditions `(callPathCond, postcondition)` emitted as `(=> callPathCond post)` (F19).
+        var callAssumptions: [(pathCond: String, condition: String)] = []
+        /// Whether a mutating callee was invoked during the current expression, requiring `self.*` havoc (F08).
+        var pendingMutatedSelf = false
+        /// Inout parameter names mutated by a callee during the current expression (F08).
+        var pendingMutatedInouts: Set<String> = []
         var freshCounter = 0
         var usesArrays = false
 
@@ -388,7 +486,18 @@ public enum BitVecVCGen {
         (try? OperatorTable.standardOperators.foldAll(expr).as(ExprSyntax.self)) ?? expr
     }
 
-    static func smtIdent(_ name: String) -> String { "|\(name)|" }
+    static func smtIdent(_ name: String) -> String {
+        // F20/c20: sanitize SMT-LIB2 quoted-symbol delimiters `|` and `\` so raw Swift identifiers
+        // (e.g. `` `a|) (assert false) (declare-const |b` ``) can NEVER break out of |...|!
+        let safe = name.unicodeScalars.map { scalar -> String in
+            let v = scalar.value
+            if v == 0x7C || v == 0x5C || v < 0x20 || v > 0x7E {
+                return "_u\(String(v, radix: 16, uppercase: true))_"
+            }
+            return String(scalar)
+        }.joined()
+        return "|\(safe)|"
+    }
 
     static func smtAnd(_ parts: [String]) -> String {
         let nonTrivial = parts.filter { $0 != "true" }

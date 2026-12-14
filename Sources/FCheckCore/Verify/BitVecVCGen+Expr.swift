@@ -225,6 +225,10 @@ extension BitVecVCGen.Builder {
             return .init(smt: "(=> \(lhs.smt) \(rhs.smt))", type: .bool)
         }
         if callee == "min" || callee == "max", args.count == 2 {
+            // F20: if a user function shadows `min`/`max`, fail closed!
+            if catalog.shadowedBuiltins.contains(callee) {
+                throw .unsupported("`\(callee)` is shadowed by a user declaration in corpus")
+            }
             let lhs = try lower(args[0].expression, in: ctx, expectedType: expectedType)
             let rhs = try lower(args[1].expression, in: ctx, expectedType: lhs.type)
             guard case .int(_, let signed) = lhs.type, lhs.type == rhs.type else {
@@ -235,6 +239,9 @@ extension BitVecVCGen.Builder {
         }
         // Fixed-width Swift integer conversions: `T(x)`, `T(truncatingIfNeeded: x)`, `T(bitPattern: x)`.
         if let targetType = SpecType.parse(callee), case .int = targetType, args.count == 1 {
+            if catalog.shadowedBuiltins.contains(callee) {
+                throw .unsupported("type `\(callee)` is shadowed by a user declaration in corpus")
+            }
             return try lowerIntConversion(to: targetType, arg: args[0], in: ctx)
         }
         let lookupName = callee.hasPrefix("Self.") ? String(callee.dropFirst(5)) : callee
@@ -332,6 +339,15 @@ extension BitVecVCGen.Builder {
         arguments: [LabeledExprSyntax],
         in ctx: BitVecVCGen.LowerContext
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
+        // F22: reject recursion in total functions unless a `decreases:` measure is declared (and
+        // modularly proved; for now reject self-recursion without decreases / reject unverified recursion).
+        if callee.qualifiedName == contract.qualifiedName {
+            if !contract.mayDiverge {
+                throw .unsupported(
+                    "recursive call to total function `\(callee.qualifiedName)` requires termination proof (not yet supported for recursion; mark `effects: .mayDiverge` if non-total)"
+                )
+            }
+        }
         guard ctx.callDepth < Self.maxCallDepth else {
             throw .unsupported(
                 "recursive or deeply nested call to `\(callee.qualifiedName)` exceeds depth \(Self.maxCallDepth)"
@@ -341,34 +357,74 @@ extension BitVecVCGen.Builder {
             throw .unsupported("modular call to `\(callee.qualifiedName)` requires a scalar return type")
         }
         var callEnv: [String: BitVecVCGen.TypedTerm] = [:]
-        for (param, arg) in zip(callee.parameters, arguments) {
-            callEnv[param.name] = try lower(arg.expression, in: ctx, expectedType: param.type)
-        }
-        let calleeCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)
-        if ctx.checkTraps {
-            for req in callee.requires {
-                let reqExpr = try BitVecVCGen.parseExpression(req, context: "callee requires")
-                let cond = try lower(reqExpr, in: calleeCtx, expectedType: .bool)
-                checks.append(
-                    .init(
-                        kind: .precondition,
-                        description: "call to `\(callee.name)` satisfies precondition `\(req)`",
-                        pathCond: ctx.pathCond,
-                        condition: cond.smt
-                    )
-                )
+        // Pass enclosing `self.*` fields into instance/mutating callee environments
+        if callee.memberKind == .instanceMethod || callee.memberKind == .mutatingMethod,
+            let enc = callee.enclosingType, let structSpec = catalog.structs[enc]
+        {
+            for field in structSpec.fields {
+                if let fVal = ctx.env["self.\(field.name)"] {
+                    callEnv[field.name] = fVal
+                    callEnv["self.\(field.name)"] = fVal
+                }
             }
         }
-        if callee.isPure, let body = callee.body, let pureExpr = singleReturnExpr(in: body) {
+        for (param, arg) in zip(callee.parameters, arguments) {
+            if param.isInout {
+                // F08: track mutated inout arguments so caller's binding is havoc'd
+                if let inoutExpr = arg.expression.as(InOutExprSyntax.self),
+                    let base = inoutExpr.expression.as(DeclReferenceExprSyntax.self)?.baseName.text
+                {
+                    pendingMutatedInouts.insert(base)
+                    callEnv[param.name] = try lower(inoutExpr.expression, in: ctx, expectedType: param.type)
+                } else {
+                    throw .unsupported(
+                        "unsupported inout argument `\(arg.trimmedDescription)` in call to `\(callee.name)`"
+                    )
+                }
+            } else {
+                callEnv[param.name] = try lower(arg.expression, in: ctx, expectedType: param.type)
+            }
+        }
+        let calleeCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)
+        // F07: ALWAYS verify callee `requires:` preconditions regardless of caller `effects: .mayTrap`!
+        for req in callee.requires {
+            let reqExpr = try BitVecVCGen.parseExpression(req, context: "callee requires")
+            let cond = try lower(reqExpr, in: calleeCtx, expectedType: .bool)
+            checks.append(
+                .init(
+                    kind: .precondition,
+                    description: "call to `\(callee.name)` satisfies precondition `\(req)`",
+                    pathCond: ctx.pathCond,
+                    condition: cond.smt
+                )
+            )
+        }
+        // F08: mutating callee mutates `self.*` -> havoc all `self.*` fields (do NOT preserve pre-call values!)
+        if callee.memberKind == .mutatingMethod {
+            pendingMutatedSelf = true
+        }
+        if callee.isPure, callee.memberKind != .mutatingMethod, let body = callee.body,
+            let pureExpr = singleReturnExpr(in: body)
+        {
             return try lower(pureExpr, in: calleeCtx, expectedType: calleeRet)
         }
         let fresh = freshConst(prefix: "call_\(callee.name)", type: calleeRet)
         callEnv["result"] = fresh
         let postCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)
+        // F19: guard every callee `ensures` assumption by the exact call-site `ctx.pathCond`!
+        // Skip postcondition clauses referencing `old(...)` on mutating callees unless we bound old-state
+        // cleanly — for mutating callees where `self.*` is havoc'd, we only assume clauses that don't
+        // falsely bind post-state to pre-state.
         for ens in callee.ensures {
+            if callee.memberKind == .mutatingMethod {
+                // On a mutating callee, `callEnv` holds pre-call `self.*` which would falsely equate
+                // post-call fields to pre-call values; drop post-state assumptions until full frame
+                // conditions are modeled (sound over-approximation: havoc self.*).
+                continue
+            }
             let ensExpr = try BitVecVCGen.parseExpression(ens, context: "callee ensures")
             let post = try lower(ensExpr, in: postCtx, expectedType: .bool)
-            callAssumptions.append(post.smt)
+            callAssumptions.append((pathCond: ctx.pathCond, condition: post.smt))
         }
         return fresh
     }

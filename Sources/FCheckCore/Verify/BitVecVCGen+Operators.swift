@@ -8,6 +8,9 @@ extension BitVecVCGen.Builder {
         in ctx: BitVecVCGen.LowerContext,
         expectedType: SpecType?
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
+        if catalog.shadowedBuiltins.contains(op) {
+            throw .unsupported("operator `\(op)` is shadowed by a user declaration in corpus")
+        }
         if op == "&&" || op == "||" {
             let lhs = try lower(lhsExpr, in: ctx, expectedType: .bool)
             let rhsPath =
