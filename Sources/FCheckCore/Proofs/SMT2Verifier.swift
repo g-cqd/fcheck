@@ -118,40 +118,105 @@ public enum SMT2Verdict {
         return .passed(answers: answers, nonVacuous: false)
     }
 
-    /// Structural non-vacuity check (RT-FP1): ensures every `sat` witness has at least one active
-    /// `(assert ...)` in scope AND no `unsat` query relies on a trivial `(assert false)` or an
-    /// assertion set completely disjoint from the `sat` witness.
+    /// Structural non-vacuity check (RT-FP1, RT2-FP1):
+    /// - Parses SMT-LIB2 commands whitespace-independently (handling `( check-sat )`, `( push 1 )`, etc.)
+    ///   and FAILS CLOSED if the `(check-sat)` count differs from `; expect:`.
+    /// - Requires every `sat` witness to have at least one active `(assert ...)` in scope.
+    /// - Rejects any `unsat` query containing literal `false` or `(not true)` or syntactic tautology
+    ///   self-contradictions `(and P (not P))`, or failing to structurally tie its premises to a `sat` witness.
     static func checkStructuralNonVacuity(source: String, expected: [String]) -> String? {
         let queries = collectScopedAssertions(in: source)
-        guard queries.count == expected.count else { return nil }
-        var satAssertions: [String] = []
+        guard queries.count == expected.count else {
+            return
+                "structural non-vacuity check failed: found \(queries.count) `(check-sat)` command(s), expected \(expected.count)"
+        }
+        var satPremiseSets: [Set<String>] = []
+        var hasUnconditionalSat = false
         for (idx, exp) in expected.enumerated() where exp == "sat" {
             let asserts = queries[idx]
             if asserts.isEmpty {
                 return "non-vacuity `sat` query #\(idx + 1) has zero active `(assert ...)` statements in scope"
             }
-            satAssertions.append(contentsOf: asserts)
+            let bodies = asserts.map(extractAssertBody)
+            if bodies == ["true"] {
+                hasUnconditionalSat = true
+                continue
+            }
+            if bodies.allSatisfy(isSyntacticTautology) {
+                return
+                    "non-vacuity `sat` query #\(idx + 1) asserts only a trivial tautology (`\(bodies.joined(separator: ", "))`)"
+            }
+            satPremiseSets.append(Set(bodies.filter { !$0.isEmpty && $0 != "true" }))
         }
         for (idx, exp) in expected.enumerated() where exp == "unsat" {
             let asserts = queries[idx]
-            for a in asserts {
-                let norm = normalizeSpaces(a)
-                if norm == "(assert false)" || norm == "(assert (not true))" {
-                    return "unsat query #\(idx + 1) contains trivial contradictory assertion `\(norm)`"
+            if asserts.isEmpty {
+                return "unsat query #\(idx + 1) has zero active `(assert ...)` statements"
+            }
+            let bodies = asserts.map(extractAssertBody)
+            for body in bodies {
+                if containsTrivialFalse(body) {
+                    return "unsat query #\(idx + 1) contains trivial contradictory assertion `false` / `(not true)`"
+                }
+                if isSelfContradiction(body) {
+                    return "unsat query #\(idx + 1) contains syntactic self-contradiction `(and P (not P))`"
                 }
             }
-            // If all `sat` witness assertions are non-trivial (`!= "(assert true)"`), require every
-            // `unsat` query to reference at least one premise expression from the `sat` witness.
-            let nonTrivialPremises = satAssertions.map(extractAssertBody).filter { !$0.isEmpty && $0 != "true" }
-            if !nonTrivialPremises.isEmpty {
-                let joinedUnsat = asserts.map(normalizeSpaces).joined(separator: " ")
-                let sharesPremise = nonTrivialPremises.contains { joinedUnsat.contains($0) }
-                if !sharesPremise {
-                    return "unsat query #\(idx + 1) does not share any premise with the non-vacuity `sat` witness"
+            if satPremiseSets.isEmpty {
+                // Only valid when `sat` witness was literally `(assert true)` for an unconditional proof
+                // (e.g., `fcheck verify` on a function with no `requires:`). Still require every `unsat`
+                // query to contain a `(not ...)` obligation and no trivial `false` / `(not true)`.
+                guard hasUnconditionalSat else {
+                    return "no valid non-vacuity `sat` witness found for unsat query #\(idx + 1)"
+                }
+                let hasGoalNegation = bodies.contains { $0.contains("(not ") }
+                if !hasGoalNegation {
+                    return "unconditional unsat query #\(idx + 1) is not structured as a negated safety obligation"
+                }
+            } else {
+                let unsatSet = Set(bodies)
+                let joinedUnsat = bodies.joined(separator: " ")
+                let tied = satPremiseSets.contains { premSet in
+                    !premSet.isEmpty
+                        && (premSet.isSubset(of: unsatSet)
+                            || premSet.allSatisfy { prem in
+                                joinedUnsat.contains("(and \(prem) ")
+                                    || joinedUnsat.contains(" \(prem))")
+                                    || unsatSet.contains(prem)
+                            })
+                }
+                if !tied {
+                    return "unsat query #\(idx + 1) does not share its premise set with any non-vacuity `sat` witness"
                 }
             }
         }
         return nil
+    }
+
+    private static func isSyntacticTautology(_ body: String) -> Bool {
+        if body == "true" { return true }
+        let args = splitSExprChildren(body)
+        if args.count == 3, args[0] == "=", args[1] == args[2] { return true }
+        return false
+    }
+
+    private static func containsTrivialFalse(_ body: String) -> Bool {
+        if body == "false" || body == "(not true)" { return true }
+        let args = splitSExprChildren(body)
+        if let head = args.first, head == "and" {
+            return args.dropFirst().contains(where: containsTrivialFalse)
+        }
+        return false
+    }
+
+    private static func isSelfContradiction(_ body: String) -> Bool {
+        let args = splitSExprChildren(body)
+        guard args.first == "and", args.count >= 3 else { return false }
+        let conjuncts = Set(args.dropFirst())
+        for c in conjuncts {
+            if conjuncts.contains("(not \(c))") { return true }
+        }
+        return false
     }
 
     private static func collectScopedAssertions(in source: String) -> [[String]] {
@@ -159,17 +224,102 @@ public enum SMT2Verdict {
         var stack: [[String]] = [[]]
         var out: [[String]] = []
         for form in forms {
-            let norm = normalizeSpaces(form)
-            if norm == "(push)" || norm.hasPrefix("(push ") {
-                let n = Int(String(norm.dropFirst(6).dropLast()).trimmingHorizontal()) ?? 1
+            let children = splitSExprChildren(form)
+            guard let head = children.first else { continue }
+            switch head {
+            case "push":
+                let n = children.count > 1 ? (Int(children[1]) ?? 1) : 1
                 for _ in 0..<max(1, n) { stack.append([]) }
-            } else if norm == "(pop)" || norm.hasPrefix("(pop ") {
-                let n = Int(String(norm.dropFirst(5).dropLast()).trimmingHorizontal()) ?? 1
+            case "pop":
+                let n = children.count > 1 ? (Int(children[1]) ?? 1) : 1
                 for _ in 0..<min(n, stack.count - 1) { stack.removeLast() }
-            } else if norm.hasPrefix("(assert ") || norm.hasPrefix("(assert(") {
-                stack[stack.count - 1].append(norm)
-            } else if norm == "(check-sat)" {
+            case "assert":
+                if children.count >= 2 {
+                    stack[stack.count - 1].append("(assert \(children[1]))")
+                }
+            case "check-sat":
                 out.append(stack.flatMap { $0 })
+            case "exit":
+                return out
+            default:
+                break
+            }
+        }
+        return out
+    }
+
+    /// Splits a canonicalized S-expression `(head a1 a2 ...)` into its top-level children,
+    /// normalizing internal whitespace around parentheses so `( check-sat )` == `(check-sat)`.
+    private static func splitSExprChildren(_ form: String) -> [String] {
+        let trimmed = form.trimmingHorizontal()
+        guard trimmed.hasPrefix("("), trimmed.hasSuffix(")") else { return [] }
+        let inner = trimmed.dropFirst().dropLast()
+        var out: [String] = []
+        var cur = ""
+        var depth = 0
+        var inString = false
+        var inQuoted = false
+        func flush() {
+            let norm = canonicalSExpr(cur)
+            if !norm.isEmpty { out.append(norm) }
+            cur = ""
+        }
+        for ch in inner {
+            if !inQuoted && ch == "\"" { inString.toggle(); cur.append(ch); continue }
+            if !inString && ch == "|" { inQuoted.toggle(); cur.append(ch); continue }
+            if inString || inQuoted { cur.append(ch); continue }
+            if ch == "(" {
+                if depth == 0 && !cur.isEmpty { flush() }
+                depth += 1
+                cur.append(ch)
+            } else if ch == ")" {
+                cur.append(ch)
+                depth -= 1
+                if depth == 0 { flush() }
+            } else if ch.isWhitespace && depth == 0 {
+                if !cur.isEmpty { flush() }
+            } else {
+                cur.append(ch)
+            }
+        }
+        if !cur.isEmpty { flush() }
+        return out
+    }
+
+    private static func canonicalSExpr(_ s: String) -> String {
+        var out = ""
+        var pendingSpace = false
+        var inString = false
+        var inQuoted = false
+        for ch in s {
+            if !inQuoted && ch == "\"" {
+                if pendingSpace && !out.isEmpty && !out.hasSuffix("(") { out.append(" ") }
+                pendingSpace = false
+                inString.toggle()
+                out.append(ch)
+                continue
+            }
+            if !inString && ch == "|" {
+                if pendingSpace && !out.isEmpty && !out.hasSuffix("(") { out.append(" ") }
+                pendingSpace = false
+                inQuoted.toggle()
+                out.append(ch)
+                continue
+            }
+            if inString || inQuoted { out.append(ch); continue }
+            if ch.isWhitespace {
+                pendingSpace = true
+            } else if ch == "(" {
+                if pendingSpace && !out.isEmpty && !out.hasSuffix("(") { out.append(" ") }
+                pendingSpace = false
+                out.append("(")
+            } else if ch == ")" {
+                pendingSpace = false
+                out.append(")")
+            } else {
+                if pendingSpace && !out.isEmpty && !out.hasSuffix("(") { out.append(" ") }
+                pendingSpace = false
+                out.append(ch)
             }
         }
         return out

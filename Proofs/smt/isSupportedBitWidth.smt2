@@ -1,8 +1,14 @@
 ; id: isSupportedBitWidth
 ; claim: formal contract and trap-freedom proof for SpecType.isSupportedBitWidth(_:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |bits| (_ BitVec 64))
+
+; obligation: isSupportedBitWidth_non_vacuity (preconditions of `SpecType.isSupportedBitWidth(_:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: isSupportedBitWidth_ensures_1 (postcondition `implies(result, bits >= 8 && bits <= 64)` holds on all exit paths)
 (push)

@@ -1,8 +1,14 @@
 ; id: clampedSymbolicDepth
 ; claim: formal contract and trap-freedom proof for AemiFormalEngine.clampedSymbolicDepth(_:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |depth| (_ BitVec 64))
+
+; obligation: clampedSymbolicDepth_non_vacuity (preconditions of `AemiFormalEngine.clampedSymbolicDepth(_:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: clampedSymbolicDepth_ensures_1 (postcondition `result >= 1` holds on all exit paths)
 (push)

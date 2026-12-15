@@ -422,4 +422,50 @@ struct VerifySoundnessTests {
         #expect(rFacts.declarations["R.cheat"]?.axioms?.contains("Axiom:R.boom") == true)
         #expect(rFacts.declarations["R.admit_thm"]?.axioms?.contains("Admitted:tactic") == true)
     }
+
+    @Test(
+        "RT2-FV1, RT2-FV2 & RT2-FP1: effect subsumption (.mayDiverge / .mayTrap) and whitespace/tautology SMT2 non-vacuity"
+    )
+    func redTeamReport8Regressions() throws {
+        // RT2-FV1: total function calling `.mayDiverge` callee must fail
+        let callsDiverge = """
+            @Spec(ensures: "false", effects: .mayDiverge)
+            func spin(_ x: Int32) -> Int32 { return spin(x) }
+            @Spec(ensures: "false")
+            func totalLie(_ x: Int32) -> Int32 { return spin(x) }
+            """
+        let r1 = try Self.verifySource(callsDiverge)
+        #expect(r1.failed >= 1)
+
+        // RT2-FV2: trap-free function calling `.mayTrap` callee must fail
+        let callsTrap = """
+            @Spec(ensures: "result == 1", effects: .mayTrap)
+            func boom(_ x: Int32) -> Int32 { precondition(x > 100); return 1 }
+            @Spec(ensures: "result == 1")
+            func claimsTrapFree(_ x: Int32) -> Int32 { return boom(x) }
+            """
+        let r2 = try Self.verifySource(callsTrap)
+        #expect(r2.failed >= 1)
+
+        // RT2-FP1: 3 structural non-vacuity bypasses must ALL fail
+        let bypasses: [String] = [
+            "; expect: sat unsat\n(push 1)\n( check-sat )\n(pop 1)\n(assert false)\n( check-sat )\n",
+            "; expect: sat unsat\n(push 1)\n(assert true)\n(check-sat)\n(pop 1)\n(assert (and true false))\n(check-sat)\n",
+            "; expect: sat unsat\n(declare-const x Int)\n(push 1)\n(assert (= x x))\n(check-sat)\n(pop 1)\n(assert (and (= x x) (not (= x x))))\n(check-sat)\n",
+        ]
+        for (i, src) in bypasses.enumerated() {
+            let hdr = SMT2SpecHeader.parse(src)
+            if case .failed = SMT2Verdict.evaluate(
+                output: "sat\nunsat\n",
+                exitStatus: 0,
+                header: hdr,
+                source: src,
+                requireNonVacuity: true
+            ) {
+                // expected
+            } else {
+                Issue.record("RT2-FP1 bypass #\(i + 1) unexpectedly passed")
+            }
+        }
+    }
 }

@@ -1,8 +1,14 @@
 ; id: clampedMaxStates
 ; claim: formal contract and trap-freedom proof for AemiFormalEngine.clampedMaxStates(_:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |requested| (_ BitVec 64))
+
+; obligation: clampedMaxStates_non_vacuity (preconditions of `AemiFormalEngine.clampedMaxStates(_:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: clampedMaxStates_ensures_1 (postcondition `result >= 1` holds on all exit paths)
 (push)

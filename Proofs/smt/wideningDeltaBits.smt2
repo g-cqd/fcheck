@@ -1,6 +1,6 @@
 ; id: wideningDeltaBits
 ; claim: formal contract and trap-freedom proof for SpecType.wideningDeltaBits(fromBits:toBits:)
-; expect: sat unsat unsat unsat unsat
+; expect: sat unsat unsat unsat unsat unsat
 (set-logic QF_BV)
 (declare-const |fromBits| (_ BitVec 64))
 (declare-const |toBits| (_ BitVec 64))
@@ -32,5 +32,11 @@
 ; obligation: wideningDeltaBits_ensures_3 (postcondition `fromBits + result == toBits` holds on all exit paths)
 (push)
 (assert (and (and (bvsge |fromBits| (_ bv8 64)) (bvsge |toBits| |fromBits|) (bvsle |toBits| (_ bv64 64))) (not (= (bvadd |fromBits| (bvsub |toBits| |fromBits|)) |toBits|))))
+(check-sat)
+(pop)
+
+; obligation: wideningDeltaBits_trap-freedom_2 (checked `+` does not overflow)
+(push)
+(assert (and (and (bvsge |fromBits| (_ bv8 64)) (bvsge |toBits| |fromBits|) (bvsle |toBits| (_ bv64 64))) (not (= (bvadd ((_ sign_extend 1) |fromBits|) ((_ sign_extend 1) (bvsub |toBits| |fromBits|))) ((_ sign_extend 1) ((_ extract 63 0) (bvadd ((_ sign_extend 1) |fromBits|) ((_ sign_extend 1) (bvsub |toBits| |fromBits|)))))))))
 (check-sat)
 (pop)

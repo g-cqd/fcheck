@@ -1,10 +1,16 @@
 ; id: receiptStatusRank
 ; claim: formal contract and trap-freedom proof for VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)
-; expect: unsat unsat unsat unsat unsat
+; expect: sat unsat unsat unsat unsat unsat
 (set-logic QF_BV)
 (declare-const |hasError| Bool)
 (declare-const |hasWarning| Bool)
 (declare-const |hasSyntaxOnly| Bool)
+
+; obligation: receiptStatusRank_non_vacuity (preconditions of `VerificationReceipt.receiptStatusRank(hasError:hasWarning:hasSyntaxOnly:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: receiptStatusRank_ensures_1 (postcondition `result >= 0` holds on all exit paths)
 (push)

@@ -1,8 +1,14 @@
 ; id: clampedExportBytes
 ; claim: formal contract and trap-freedom proof for AemiFormalEngine.clampedExportBytes(_:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |requested| (_ BitVec 64))
+
+; obligation: clampedExportBytes_non_vacuity (preconditions of `AemiFormalEngine.clampedExportBytes(_:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: clampedExportBytes_ensures_1 (postcondition `result >= 1024` holds on all exit paths)
 (push)

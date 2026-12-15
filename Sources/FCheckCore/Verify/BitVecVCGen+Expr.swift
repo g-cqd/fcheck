@@ -347,11 +347,26 @@ extension BitVecVCGen.Builder {
         arguments: [LabeledExprSyntax],
         in ctx: BitVecVCGen.LowerContext
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
-        // F22 & RT-FV1: reject direct OR mutual recursion cycles in total functions!
+        // F22, RT-FV1, RT2-FV1, RT2-FV2: enforce termination and effect subsumption on calls!
+        if callee.mayDiverge && !contract.mayDiverge {
+            throw .unsupported(
+                "total function `\(contract.qualifiedName)` cannot call `.mayDiverge` callee `\(callee.qualifiedName)`"
+            )
+        }
+        if callee.mayTrap && !contract.mayTrap {
+            throw .unsupported(
+                "trap-free function `\(contract.qualifiedName)` cannot call `.mayTrap` callee `\(callee.qualifiedName)`"
+            )
+        }
+        if callee.mayThrow && !contract.mayThrow {
+            throw .unsupported(
+                "non-throwing function `\(contract.qualifiedName)` cannot call throwing callee `\(callee.qualifiedName)`"
+            )
+        }
         if !contract.mayDiverge
             && (callee.qualifiedName == contract.qualifiedName
                 || catalog.cyclicFunctions.contains(contract.qualifiedName)
-                || (!callee.mayDiverge && catalog.cyclicFunctions.contains(callee.qualifiedName)))
+                || catalog.cyclicFunctions.contains(callee.qualifiedName))
         {
             throw .unsupported(
                 "recursive or mutually recursive call involving total function `\(callee.qualifiedName)` requires termination proof (mark `effects: .mayDiverge` if non-total)"

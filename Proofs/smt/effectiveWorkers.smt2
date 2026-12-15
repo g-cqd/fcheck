@@ -1,8 +1,14 @@
 ; id: effectiveWorkers
 ; claim: formal contract and trap-freedom proof for AemiFormalEngine.effectiveWorkers(requested:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |requested| (_ BitVec 64))
+
+; obligation: effectiveWorkers_non_vacuity (preconditions of `AemiFormalEngine.effectiveWorkers(requested:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: effectiveWorkers_ensures_1 (postcondition `result >= 1` holds on all exit paths)
 (push)

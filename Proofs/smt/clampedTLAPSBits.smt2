@@ -1,8 +1,14 @@
 ; id: clampedTLAPSBits
 ; claim: formal contract and trap-freedom proof for AemiFormalEngine.clampedTLAPSBits(_:)
-; expect: unsat unsat
+; expect: sat unsat unsat
 (set-logic QF_BV)
 (declare-const |bits| (_ BitVec 64))
+
+; obligation: clampedTLAPSBits_non_vacuity (preconditions of `AemiFormalEngine.clampedTLAPSBits(_:)` are satisfiable (non-vacuous))
+(push)
+(assert true)
+(check-sat)
+(pop)
 
 ; obligation: clampedTLAPSBits_ensures_1 (postcondition `result >= 4` holds on all exit paths)
 (push)
