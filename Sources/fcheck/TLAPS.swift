@@ -30,11 +30,17 @@ struct TLAPS: AsyncParsableCommand {
             throw ExitCode(ExitStatus.usage.rawValue)
         }
         let source = try String(contentsOfFile: path, encoding: .utf8)
-        let outcome =
-            if workers > 1 {
-                await AemiFormalEngine.checkTLAPSParallel(source: source, bitWidth: bits, workers: workers)
+        let bitsVal = bits
+        let workersVal = workers
+        // Report #15 §1: run TLAPS on an 8 MB dedicated stack thread when invoked from async CLI
+        // so cooperative 512 KB task stacks never SIGBUS on deeply nested `~~~...` formulas!
+        let outcome: AemiFormalEngine.TLAPSOutcome =
+            if workersVal > 1 {
+                await AemiFormalEngine.checkTLAPSParallel(source: source, bitWidth: bitsVal, workers: workersVal)
             } else {
-                AemiFormalEngine.checkTLAPS(source: source, bitWidth: bits)
+                SafeSwiftParser.runOnLargeStack {
+                    AemiFormalEngine.checkTLAPS(source: source, bitWidth: bitsVal)
+                }
             }
         write("\(ToolInfo.name) tlaps: \(outcome.detail)\n", to: .standardOutput)
         if !outcome.allProved {

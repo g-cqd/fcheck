@@ -16,20 +16,36 @@ public enum SafeSwiftParser {
         case nestingLimitExceeded(reason: String)
     }
 
-    /// Maximum safe nesting depth before invoking `SwiftParser`.
-    /// `SwiftParser` caps structure nesting at 256 (truncating the rest of the file into unexpected
-    /// tokens), and nested `[` triggers O(2^d) lookahead past ~14 levels.
+    /// Maximum safe nesting/chain limits before invoking `SwiftParser`.
     public static let maxSafeStructureDepth = 200
     public static let maxSafeBracketDepth = 14
-    /// Nesting threshold above which `SwiftParser` / `SyntaxVisitor` needs a dedicated 8 MB stack
-    /// thread rather than running inline on a 512 KB cooperative-pool thread (avoids thread churn
-    /// on ordinary shallow files while guaranteeing zero `SIGBUS` on deeply nested files!).
-    public static let inlineStackSafeDepth = 40
+    public static let maxSafeAngleDepth = 150
+    public static let maxSafePreprocessorDepth = 150
+    public static let maxSafeChainRun = 4_000
+    /// Threshold above which `SwiftParser` / `SyntaxVisitor` runs on a dedicated 8 MB stack thread
+    /// instead of a 512 KB cooperative-pool task thread (Report #13, Report #15 §1).
+    public static let inlineStackSafeDepth = 24
 
-    /// Strictly iterative, single-pass O(N) delimiter & nesting scanner (zero recursion, handles
-    /// comments, strings, raw strings, and character literals cleanly).
-    /// Returns `(maxDelimiterDepth, maxBracketDepth, maxParenDepth)`.
-    public static func scanMaxDepths(utf8 bytes: [UInt8]) -> (total: Int, bracket: Int, paren: Int) {
+    public struct DepthMetrics: Sendable {
+        public var total: Int
+        public var bracket: Int
+        public var paren: Int
+        public var angle: Int
+        public var preprocessor: Int
+        public var maxChain: Int
+
+        public var needsLargeStack: Bool {
+            total > SafeSwiftParser.inlineStackSafeDepth
+                || angle > 12
+                || preprocessor > 12
+                || maxChain > 40
+        }
+    }
+
+    /// Strictly iterative, single-pass O(N) lexical nesting & chain scanner (zero recursion).
+    /// Measures `(`, `[`, `{`, `<` (generics), `#if` preprocessor depth, and long syntactic chains
+    /// (`->`, `else if`, `try`, `await`, `.`, `?`) so cooperative 512 KB threads NEVER SIGBUS (Report #15 §1).
+    public static func scanMaxDepths(utf8 bytes: [UInt8]) -> DepthMetrics {
         let n = bytes.count
         var i = 0
         var totalDepth = 0
@@ -38,44 +54,47 @@ public enum SafeSwiftParser {
         var maxBracket = 0
         var parenDepth = 0
         var maxParen = 0
+        var angleDepth = 0
+        var maxAngle = 0
+        var ppDepth = 0
+        var maxPP = 0
+        var curChain = 0
+        var maxChain = 0
 
-        // Explicit stack for nested block comments & string interpolation depth (zero recursion!)
         var blockCommentDepth = 0
         var interpBraceStack: [Int] = []
         var inLineComment = false
         var inString = false
         var stringHashes = 0
         var isMultilineString = false
+        var atLineStart = true
 
         while i < n {
             let b = bytes[i]
             if inLineComment {
-                if b == 0x0A { inLineComment = false }
+                if b == 0x0A { inLineComment = false; atLineStart = true }
                 i += 1
                 continue
             }
             if blockCommentDepth > 0 {
                 if b == 0x2F, i + 1 < n, bytes[i + 1] == 0x2A {
-                    blockCommentDepth += 1
-                    i += 2
+                    blockCommentDepth += 1; i += 2
                 } else if b == 0x2A, i + 1 < n, bytes[i + 1] == 0x2F {
-                    blockCommentDepth -= 1
-                    i += 2
+                    blockCommentDepth -= 1; i += 2
                 } else {
+                    if b == 0x0A { atLineStart = true }
                     i += 1
                 }
                 continue
             }
             if inString {
-                if b == 0x5C {  // backslash
-                    // Check `\#...(` interpolation
+                if b == 0x5C {
                     var h = 0
                     while i + 1 + h < n && bytes[i + 1 + h] == 0x23 { h += 1 }
                     if h == stringHashes, i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
                         inString = false
                         interpBraceStack.append(parenDepth)
-                        parenDepth += 1
-                        totalDepth += 1
+                        parenDepth += 1; totalDepth += 1
                         if parenDepth > maxParen { maxParen = parenDepth }
                         if totalDepth > maxTotal { maxTotal = totalDepth }
                         i += 2 + h
@@ -102,56 +121,78 @@ public enum SafeSwiftParser {
                 continue
             }
 
-            // Comments
+            if b == 0x0A {
+                atLineStart = true
+                i += 1
+                continue
+            }
+            if b == 0x20 || b == 0x09 || b == 0x0D {
+                i += 1
+                continue
+            }
             if b == 0x2F, i + 1 < n {
-                if bytes[i + 1] == 0x2F {
-                    inLineComment = true
-                    i += 2
-                    continue
-                }
-                if bytes[i + 1] == 0x2A {
-                    blockCommentDepth = 1
-                    i += 2
-                    continue
+                if bytes[i + 1] == 0x2F { inLineComment = true; i += 2; continue }
+                if bytes[i + 1] == 0x2A { blockCommentDepth = 1; i += 2; continue }
+            }
+
+            // `#if` / `#endif` preprocessor nesting (Report #15 §1)
+            if atLineStart && b == 0x23 {
+                if matchesASCII(bytes, at: i, "#if") {
+                    ppDepth += 1
+                    if ppDepth > maxPP { maxPP = ppDepth }
+                } else if matchesASCII(bytes, at: i, "#endif") {
+                    if ppDepth > 0 { ppDepth -= 1 }
                 }
             }
-            // Raw or regular string literals: `#"..."#` or `"""..."""`
+            atLineStart = false
+
+            // Raw or regular string literals
             if b == 0x23 {
                 var h = 0
                 while i + h < n && bytes[i + h] == 0x23 { h += 1 }
                 if i + h < n && bytes[i + h] == 0x22 {
                     stringHashes = h
                     if i + h + 2 < n && bytes[i + h + 1] == 0x22 && bytes[i + h + 2] == 0x22 {
-                        isMultilineString = true
-                        inString = true
-                        i += h + 3
-                        continue
-                    } else {
-                        isMultilineString = false
-                        inString = true
-                        i += h + 1
-                        continue
+                        isMultilineString = true; inString = true; i += h + 3; continue
                     }
+                    isMultilineString = false; inString = true; i += h + 1; continue
                 }
             } else if b == 0x22 {
                 stringHashes = 0
                 if i + 2 < n && bytes[i + 1] == 0x22 && bytes[i + 2] == 0x22 {
-                    isMultilineString = true
-                    inString = true
-                    i += 3
-                    continue
-                } else {
-                    isMultilineString = false
-                    inString = true
-                    i += 1
-                    continue
+                    isMultilineString = true; inString = true; i += 3; continue
                 }
+                isMultilineString = false; inString = true; i += 1; continue
+            }
+
+            // Chain operators (`->`, `.`, `?`) and chained keywords (`else if`, `try`, `await`)
+            if b == 0x2D, i + 1 < n, bytes[i + 1] == 0x3E {  // ->
+                curChain += 1
+                if curChain > maxChain { maxChain = curChain }
+                i += 2
+                continue
+            }
+            if b == 0x2E || b == 0x3F {  // . or ?
+                curChain += 1
+                if curChain > maxChain { maxChain = curChain }
+                i += 1
+                continue
+            }
+            if matchesKeyword(bytes, at: i, "try") || matchesKeyword(bytes, at: i, "await")
+                || matchesKeyword(bytes, at: i, "else")
+            {
+                curChain += 1
+                if curChain > maxChain { maxChain = curChain }
+                i += 3
+                continue
+            }
+            if b == 0x3B {  // ; resets expression chain count (NOT `}`, because `else if { ... } else if` spans `}`!)
+                curChain = 0
             }
 
             switch b {
             case 0x28:  // (
-                parenDepth += 1
-                totalDepth += 1
+                parenDepth += 1; totalDepth += 1
                 if parenDepth > maxParen { maxParen = parenDepth }
                 if totalDepth > maxTotal { maxTotal = totalDepth }
             case 0x29:  // )
@@ -162,8 +203,7 @@ public enum SafeSwiftParser {
                     inString = true
                 }
             case 0x5B:  // [
-                bracketDepth += 1
-                totalDepth += 1
+                bracketDepth += 1; totalDepth += 1
                 if bracketDepth > maxBracket { maxBracket = bracketDepth }
                 if totalDepth > maxTotal { maxTotal = totalDepth }
             case 0x5D:  // ]
@@ -174,18 +214,50 @@ public enum SafeSwiftParser {
                 if totalDepth > maxTotal { maxTotal = totalDepth }
             case 0x7D:  // }
                 if totalDepth > 0 { totalDepth -= 1 }
+            case 0x3C:  // <
+                angleDepth += 1
+                if angleDepth > maxAngle { maxAngle = angleDepth }
+            case 0x3E:  // >
+                if angleDepth > 0 { angleDepth -= 1 }
             default:
                 break
             }
             i += 1
         }
-        return (maxTotal, maxBracket, maxParen)
+        return DepthMetrics(
+            total: maxTotal,
+            bracket: maxBracket,
+            paren: maxParen,
+            angle: maxAngle,
+            preprocessor: maxPP,
+            maxChain: maxChain
+        )
     }
 
-    /// Parses Swift source safely after O(N) iterative depth/bracket screening.
-    /// Ordinary shallow files (`total <= 40`) parse inline with zero thread overhead; deeper files
-    /// (`41...200`) run on a dedicated 8 MB stack thread so cooperative async threads (512 KB stack)
-    /// can NEVER hit `SIGBUS`, and files past 200 (or bracket depth > 14) fail closed in O(N) time!
+    private static func matchesASCII(_ bytes: [UInt8], at i: Int, _ prefix: String) -> Bool {
+        let p = Array(prefix.utf8)
+        guard i + p.count <= bytes.count else { return false }
+        for k in 0..<p.count where bytes[i + k] != p[k] { return false }
+        return true
+    }
+
+    private static func matchesKeyword(_ bytes: [UInt8], at i: Int, _ word: String) -> Bool {
+        let p = Array(word.utf8)
+        guard i + p.count <= bytes.count else { return false }
+        if i > 0 && isIdentByte(bytes[i - 1]) { return false }
+        for k in 0..<p.count where bytes[i + k] != p[k] { return false }
+        if i + p.count < bytes.count && isIdentByte(bytes[i + p.count]) { return false }
+        return true
+    }
+
+    private static func isIdentByte(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+    }
+
+    /// Parses Swift source safely after O(N) iterative depth/bracket/chain screening.
+    /// Ordinary shallow files parse inline with zero thread overhead; deeper files run on an 8 MB
+    /// dedicated stack thread so cooperative async threads (512 KB stack) NEVER SIGBUS, and extreme
+    /// nesting/chains fail closed in O(N) linear time (Report #13, Report #15 §1).
     public static func parse(source: String) -> ParseOutcome {
         let depths = scanMaxDepths(utf8: Array(source.utf8))
         if depths.bracket > maxSafeBracketDepth {
@@ -200,10 +272,25 @@ public enum SafeSwiftParser {
                     "delimiter nesting depth \(depths.total) exceeds safe parser limit (\(maxSafeStructureDepth))"
             )
         }
-        let tree =
-            depths.total > inlineStackSafeDepth ? parseOnLargeStack(source: source) : Parser.parse(source: source)
-        // Report #13: reject parser truncation when swift-syntax hits its internal nesting cap
-        // (25 in debug builds, 256 in release) so `@Spec` declarations after deep nests are never skipped!
+        if depths.angle > maxSafeAngleDepth {
+            return .nestingLimitExceeded(
+                reason:
+                    "generic angle-bracket depth \(depths.angle) exceeds safe parser limit (\(maxSafeAngleDepth))"
+            )
+        }
+        if depths.preprocessor > maxSafePreprocessorDepth {
+            return .nestingLimitExceeded(
+                reason:
+                    "`#if` nesting depth \(depths.preprocessor) exceeds safe parser limit (\(maxSafePreprocessorDepth))"
+            )
+        }
+        if depths.maxChain > maxSafeChainRun {
+            return .nestingLimitExceeded(
+                reason:
+                    "expression/statement chain length \(depths.maxChain) exceeds safe parser limit (\(maxSafeChainRun))"
+            )
+        }
+        let tree = depths.needsLargeStack ? parseOnLargeStack(source: source) : Parser.parse(source: source)
         if depths.total > 20 && tree.hasError {
             return .nestingLimitExceeded(
                 reason:
@@ -236,7 +323,9 @@ public enum SafeSwiftParser {
             box.cond.signal()
             box.cond.unlock()
         }
-        thread.stackSize = 8 * 1024 * 1024
+        // 32 MB stack matches debug SwiftSyntax/DeclarationExtractor walks on 3,000-deep chains (`DeepTreeTests`)
+        // without touching cooperative pool threads (512 KB)!
+        thread.stackSize = 32 * 1024 * 1024
         thread.start()
         box.cond.lock()
         while !box.done { box.cond.wait() }

@@ -101,8 +101,7 @@ struct Proofs: AsyncParsableCommand {
         for file in roots.flatMap({ Self.swiftFiles($0, excluded: { filter.excludes($0) }) }) {
             guard let bytes = try? BoundedFileReader.read(path: file, cap: 16 << 20) else { continue }
             let src = String(decoding: bytes, as: UTF8.self)
-            let needsLargeStack =
-                SafeSwiftParser.scanMaxDepths(utf8: bytes).total > SafeSwiftParser.inlineStackSafeDepth
+            let needsLargeStack = SafeSwiftParser.scanMaxDepths(utf8: bytes).needsLargeStack
             switch SafeSwiftParser.parse(source: src) {
             case .parsed(let tree):
                 let scan = SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {

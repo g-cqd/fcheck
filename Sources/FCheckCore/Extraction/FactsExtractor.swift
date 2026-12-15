@@ -18,7 +18,7 @@ public enum FactsExtractor {
         conditions: CompilationConditions = CompilationConditions()
     ) -> FileFacts {
         let depths = SafeSwiftParser.scanMaxDepths(utf8: Array(source.utf8))
-        let needsLargeStack = depths.total > SafeSwiftParser.inlineStackSafeDepth
+        let needsLargeStack = depths.needsLargeStack
         let parsed: SourceFileSyntax
         switch SafeSwiftParser.parse(source: source) {
         case .parsed(let t):

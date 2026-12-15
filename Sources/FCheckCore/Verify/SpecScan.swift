@@ -16,6 +16,10 @@ public struct SpecScan: Sendable {
     public var protocolOrExtensionMembers: Set<String> = []
     /// Types with inheritance clauses (potential protocol conformances) (G1).
     public var typesWithConformances: Set<String> = []
+    /// Nested types & typealiases declared inside each enclosing scope (Report #15 §2 `n4`, `n9`).
+    public var nestedTypeNamesByScope: [String: Set<String>] = [:]
+    /// Top-level `typealias` names declared in the corpus (Report #15 §2 `n9`).
+    public var globalTypeAliases: Set<String> = []
     /// All corpus `typealias` names (to catch scalar operator overloads spelled via typealias, G1).
     public var typeAliasNames: Set<String> = []
     /// Raw operator overloads `(op, paramTypeSpellings, extendedType)` re-checked with corpus `typeAliasNames` (G1).
@@ -36,6 +40,8 @@ public struct SpecScan: Sendable {
         self.unannotatedCallables = collector.unannotatedCallables
         self.protocolOrExtensionMembers = collector.protocolOrExtensionMembers
         self.typesWithConformances = collector.typesWithConformances
+        self.nestedTypeNamesByScope = collector.nestedTypeNamesByScope
+        self.globalTypeAliases = collector.globalTypeAliases
         self.typeAliasNames = collector.typeAliasNames
         self.operatorOverloads = collector.operatorOverloads
         self.extensionInvariantBreaches = collector.extensionInvariantBreaches
@@ -53,6 +59,8 @@ public struct SpecScan: Sendable {
         var unannotated: [UnannotatedCallable] = []
         var protoMembers: Set<String> = []
         var conformances: Set<String> = []
+        var nestedByScope: [String: Set<String>] = [:]
+        var globalAliases: Set<String> = []
         var allAliases: Set<String> = []
         var allOpOverloads: [(op: String, paramTypes: [String], enclosingType: String?)] = []
         var issues: [String: String] = [:]
@@ -64,6 +72,10 @@ public struct SpecScan: Sendable {
             unannotated.append(contentsOf: s.unannotatedCallables)
             protoMembers.formUnion(s.protocolOrExtensionMembers)
             conformances.formUnion(s.typesWithConformances)
+            for (scope, names) in s.nestedTypeNamesByScope {
+                nestedByScope[scope, default: []].formUnion(names)
+            }
+            globalAliases.formUnion(s.globalTypeAliases)
             allAliases.formUnion(s.typeAliasNames)
             allOpOverloads.append(contentsOf: s.operatorOverloads)
             for (k, v) in s.structIssues { issues[k] = v }
@@ -92,6 +104,8 @@ public struct SpecScan: Sendable {
             unannotatedCallables: unannotated,
             protocolOrExtensionMembers: protoMembers,
             typesWithConformances: conformances,
+            nestedTypeNamesByScope: nestedByScope,
+            globalTypeAliases: globalAliases,
             structIssues: issues
         )
     }
@@ -151,6 +165,8 @@ public struct SpecScan: Sendable {
         var unannotatedCallables: [UnannotatedCallable] = []
         var protocolOrExtensionMembers: Set<String> = []
         var typesWithConformances: Set<String> = []
+        var nestedTypeNamesByScope: [String: Set<String>] = [:]
+        var globalTypeAliases: Set<String> = []
         var typeAliasNames: Set<String> = []
         var operatorOverloads: [(op: String, paramTypes: [String], enclosingType: String?)] = []
         var extensionInvariantBreaches: [String: String] = [:]
@@ -162,9 +178,20 @@ public struct SpecScan: Sendable {
             super.init(viewMode: .sourceAccurate)
         }
 
+        private func recordNestedTypeName(_ name: String) {
+            if !scope.isEmpty {
+                nestedTypeNamesByScope[scope.joined(separator: "."), default: []].insert(name)
+            }
+        }
+
         override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
             let name = node.name.text
             typeAliasNames.insert(name)
+            if scope.isEmpty {
+                globalTypeAliases.insert(name)
+            } else {
+                recordNestedTypeName(name)
+            }
             if Self.trackedBuiltinNames.contains(name) {
                 shadowedBuiltins.insert(name)
             }
@@ -182,6 +209,7 @@ public struct SpecScan: Sendable {
         }
 
         override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+            recordNestedTypeName(node.name.text)
             scope.append(node.name.text)
             if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
             let typeName = scope.joined(separator: ".")
@@ -198,34 +226,84 @@ public struct SpecScan: Sendable {
             var hasUncheckedInit = false
             var hasUncheckedMutator = false
             var hasExternalMutableVar = false
+            var invariantEscapeReason: String?
+
+            // Report #15 §2 (`i5`): disallow Decodable/Codable/RawRepresentable/ExpressibleBy* conformances
+            // that synthesize unverified initializers on `@Invariant` structs!
+            if !invs.isEmpty, let inh = node.inheritanceClause {
+                let inhText = inh.trimmedDescription
+                for proto in ["Decodable", "Codable", "RawRepresentable", "ExpressibleBy"]
+                where inhText.contains(proto) {
+                    invariantEscapeReason =
+                        "`@Invariant` struct `\(typeName)` conforms to `\(proto)` which can construct unverified values"
+                }
+            }
 
             for member in node.memberBlock.members {
                 if let initDecl = member.decl.as(InitializerDeclSyntax.self) {
                     hasExplicitInit = true
                     let hasSpec = hasSpecAnnotation(attributes: initDecl.attributes, trivia: initDecl.leadingTrivia)
-                    // G5 (`a22_failable_init`): failable `init?` / `init!` is NOT verified by `BitVecVCGen`,
-                    // so it must NEVER count as a verified initializer on an `@Invariant` struct!
                     if !hasSpec || initDecl.optionalMark != nil { hasUncheckedInit = true }
                     continue
                 }
                 if let fnDecl = member.decl.as(FunctionDeclSyntax.self) {
+                    let hasSpec =
+                        hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia)
+                        || fnDecl.attributes.contains {
+                            guard case .attribute(let a) = $0 else { return false }
+                            return isAttribute(a, named: "Pure")
+                        }
                     let isMutating = fnDecl.modifiers.contains { $0.name.tokenKind == .keyword(.mutating) }
-                    if isMutating && !hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia) {
+                    if isMutating && !hasSpec {
                         hasUncheckedMutator = true
+                    } else if !invs.isEmpty && !hasSpec {
+                        // Report #15 §2 (`i3`, `i3b`): unannotated method or static factory inside an
+                        // `@Invariant` struct can directly mutate a private field on a copy or construct
+                        // an invalid instance!
+                        invariantEscapeReason =
+                            invariantEscapeReason
+                            ?? "`@Invariant` struct `\(typeName)` has unverified member function `\(fnDecl.name.text)` that can access private fields"
+                    }
+                    continue
+                }
+                if member.decl.is(SubscriptDeclSyntax.self) {
+                    if !invs.isEmpty {
+                        // Report #15 §2 (`i4`): subscript setter can mutate private fields unchecked!
+                        invariantEscapeReason =
+                            invariantEscapeReason
+                            ?? "`@Invariant` struct `\(typeName)` declares a subscript that can bypass invariant checks"
+                    }
+                    continue
+                }
+                if member.decl.is(StructDeclSyntax.self) || member.decl.is(ClassDeclSyntax.self)
+                    || member.decl.is(EnumDeclSyntax.self) || member.decl.is(ActorDeclSyntax.self)
+                {
+                    if !invs.isEmpty {
+                        // Report #15 §2 (`i13`): nested type inside `@Invariant` struct shares `private` access!
+                        invariantEscapeReason =
+                            invariantEscapeReason
+                            ?? "`@Invariant` struct `\(typeName)` contains a nested type with `private` field access"
                     }
                     continue
                 }
                 guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { continue }
-                if varDecl.modifiers.contains(where: {
+                let isStatic = varDecl.modifiers.contains {
                     $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
-                }) {
+                }
+                if isStatic {
+                    if !invs.isEmpty {
+                        // Report #15 §2 (`i10`): static property/closure inside `@Invariant` struct has
+                        // `private` access and can produce an invalid `Self`!
+                        invariantEscapeReason =
+                            invariantEscapeReason
+                            ?? "`@Invariant` struct `\(typeName)` has a `static` property that can construct unverified instances"
+                    }
                     continue
                 }
                 let isVar = varDecl.bindingSpecifier.tokenKind == .keyword(.var)
-                let isPrivate = varDecl.modifiers.contains { mod in
-                    let k = mod.name.tokenKind
-                    return k == .keyword(.private) || k == .keyword(.fileprivate)
-                }
+                // Report #15 §2 (`i3c`): require strictly `private` (NOT `fileprivate`!) on `@Invariant`
+                // mutable fields so free functions in the same file cannot mutate them unchecked!
+                let isStrictlyPrivate = varDecl.modifiers.contains { $0.name.tokenKind == .keyword(.private) }
                 let hasPropertyWrapper = varDecl.attributes.contains { elem in
                     guard case .attribute(let attr) = elem else { return false }
                     let attrName = attr.attributeName.trimmedDescription
@@ -246,12 +324,19 @@ public struct SpecScan: Sendable {
                         case .getter:
                             break
                         }
+                        if !invs.isEmpty {
+                            // Report #15 §2 (`i11`): computed property getter inside `@Invariant` struct
+                            // has `private` access and can return a corrupted `Self` copy!
+                            invariantEscapeReason =
+                                invariantEscapeReason
+                                ?? "`@Invariant` struct `\(typeName)` has an unverified computed property with `private` field access"
+                        }
                         continue
                     }
                     if hasPropertyWrapper {
                         hasUnsupportedMember = "property wrapper on stored property of `\(typeName)` is unsupported"
                     }
-                    if isVar && !isPrivate { hasExternalMutableVar = true }
+                    if isVar && !isStrictlyPrivate { hasExternalMutableVar = true }
                     guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
                         let typeAnn = binding.typeAnnotation,
                         let specType = SpecType.parse(typeAnn.type.trimmedDescription),
@@ -268,17 +353,19 @@ public struct SpecScan: Sendable {
             }
             if let issue = hasUnsupportedMember {
                 structIssues[typeName] = issue
+            } else if let escape = invariantEscapeReason {
+                structIssues[typeName] = escape
             } else if !invs.isEmpty
                 && (!hasExplicitInit || hasUncheckedInit || hasUncheckedMutator || hasExternalMutableVar)
             {
                 let reason =
                     !hasExplicitInit
-                    ? "`@Invariant` struct `\(typeName)` has a synthesized memberwise initializer that bypasses the invariant (declare a verified `@Spec init` and encapsulate mutable fields as `private`/`private(set)` or `let`)"
+                    ? "`@Invariant` struct `\(typeName)` has a synthesized memberwise initializer that bypasses the invariant (declare a verified `@Spec init` and encapsulate mutable fields as `private` or `let`)"
                     : hasUncheckedInit
                         ? "`@Invariant` struct `\(typeName)` has an unverified or failable `init` without `@Spec`"
                         : hasUncheckedMutator
                             ? "`@Invariant` struct `\(typeName)` has an unverified `mutating func` without `@Spec`"
-                            : "`@Invariant` struct `\(typeName)` exposes mutable `var` stored properties without `private`/`private(set)` encapsulation"
+                            : "`@Invariant` struct `\(typeName)` exposes mutable `var` stored properties without `private` encapsulation"
                 structIssues[typeName] = reason
             }
             if allScalar && !fields.isEmpty {
@@ -293,6 +380,7 @@ public struct SpecScan: Sendable {
         }
 
         override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+            recordNestedTypeName(node.name.text)
             scope.append(node.name.text)
             if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
             let typeName = scope.joined(separator: ".")
@@ -306,6 +394,7 @@ public struct SpecScan: Sendable {
         }
 
         override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+            recordNestedTypeName(node.name.text)
             scope.append(node.name.text)
             if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
             if node.inheritanceClause != nil { typesWithConformances.insert(scope.joined(separator: ".")) }
@@ -317,6 +406,7 @@ public struct SpecScan: Sendable {
         }
 
         override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+            recordNestedTypeName(node.name.text)
             scope.append(node.name.text)
             if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
             if node.inheritanceClause != nil { typesWithConformances.insert(scope.joined(separator: ".")) }
@@ -342,7 +432,16 @@ public struct SpecScan: Sendable {
             scope.append(extType)
             inProtocolOrExtensionDepth += 1
             if node.inheritanceClause != nil { typesWithConformances.insert(extType) }
-            // G5 (`a21`/`a23`): scan extension members for unannotated `init`, failable `init?`, or `mutating func`.
+            // G5 (`a21`/`a23`, Report #15 §2 `i3`..`i13`): scan extension members for ANY unannotated
+            // `init`, `func`, `subscript`, `var`, nested type, or synthesizing conformance on `@Invariant` structs!
+            if let inh = node.inheritanceClause {
+                let inhText = inh.trimmedDescription
+                for proto in ["Decodable", "Codable", "RawRepresentable", "ExpressibleBy"]
+                where inhText.contains(proto) {
+                    extensionInvariantBreaches[extType] =
+                        "`@Invariant` struct `\(extType)` adds `\(proto)` conformance in an extension"
+                }
+            }
             for member in node.memberBlock.members {
                 if let initDecl = member.decl.as(InitializerDeclSyntax.self) {
                     let hasSpec = hasSpecAnnotation(attributes: initDecl.attributes, trivia: initDecl.leadingTrivia)
@@ -351,11 +450,19 @@ public struct SpecScan: Sendable {
                             "`@Invariant` struct `\(extType)` has an unverified or failable `init` in an extension"
                     }
                 } else if let fnDecl = member.decl.as(FunctionDeclSyntax.self) {
-                    let isMutating = fnDecl.modifiers.contains { $0.name.tokenKind == .keyword(.mutating) }
-                    if isMutating && !hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia) {
+                    let hasSpec =
+                        hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia)
+                        || fnDecl.attributes.contains {
+                            guard case .attribute(let a) = $0 else { return false }
+                            return isAttribute(a, named: "Pure")
+                        }
+                    if !hasSpec {
                         extensionInvariantBreaches[extType] =
-                            "`@Invariant` struct `\(extType)` has an unverified `mutating func` in an extension"
+                            "`@Invariant` struct `\(extType)` has an unverified method `\(fnDecl.name.text)` in an extension"
                     }
+                } else if member.decl.is(SubscriptDeclSyntax.self) || member.decl.is(VariableDeclSyntax.self) {
+                    extensionInvariantBreaches[extType] =
+                        "`@Invariant` struct `\(extType)` declares an unverified member in an extension"
                 }
             }
             return .visitChildren
@@ -480,8 +587,14 @@ public struct SpecScan: Sendable {
                 }
                 if !hasExplicitSpec && !isPure {
                     let labels = parameters.map { $0.firstName.text }
+                    let hasDefault = parameters.contains { $0.defaultValue != nil }
                     unannotatedCallables.append(
-                        UnannotatedCallable(name: name, labels: labels, enclosingType: currentScope)
+                        UnannotatedCallable(
+                            name: name,
+                            labels: labels,
+                            enclosingType: currentScope,
+                            hasDefaultArg: hasDefault
+                        )
                     )
                 }
             }

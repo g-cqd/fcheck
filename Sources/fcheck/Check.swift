@@ -106,12 +106,15 @@ struct Check: AsyncParsableCommand {
                 (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
             }
             let needsLargeStack = sources.contains {
-                SafeSwiftParser.scanMaxDepths(utf8: Array($0.source.utf8)).total > SafeSwiftParser.inlineStackSafeDepth
+                SafeSwiftParser.scanMaxDepths(utf8: Array($0.source.utf8)).needsLargeStack
             }
             let safeSources = sources.filter {
                 let d = SafeSwiftParser.scanMaxDepths(utf8: Array($0.source.utf8))
                 return d.bracket <= SafeSwiftParser.maxSafeBracketDepth
                     && d.total <= SafeSwiftParser.maxSafeStructureDepth
+                    && d.angle <= SafeSwiftParser.maxSafeAngleDepth
+                    && d.preprocessor <= SafeSwiftParser.maxSafePreprocessorDepth
+                    && d.maxChain <= SafeSwiftParser.maxSafeChainRun
             }
             let conditions = configuration.conditions
             let executorTests = configuration.executorTests

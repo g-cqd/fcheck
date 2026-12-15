@@ -136,6 +136,18 @@ public enum AemiFormalEngine {
             }
             var finalResult = safety
             if safety.verdict == .ok {
+                // Report #16 §4 (`proofs/tla2`, `proofs/tla3`): a model check exploring 0 distinct
+                // states (unsatisfiable `Init` or `CONSTRAINT`) vacuously satisfies all invariants!
+                if safety.distinctStates == 0 {
+                    return TLAOutcome(
+                        passed: false,
+                        detail: "vacuous model check: 0 distinct initial states satisfied Init and CONSTRAINT",
+                        distinctStates: 0,
+                        transitionsChecked: 0,
+                        diameter: 0,
+                        ampleReductions: ampleReductions
+                    )
+                }
                 for prop in config.properties {
                     let live = try TLCChecker.checkProperty(
                         module: module,

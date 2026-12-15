@@ -305,16 +305,18 @@ public struct FunctionContract: Sendable {
     }
 }
 
-/// Non-`@Spec` callable signature recorded to prevent false name capture (F20, G1).
+/// Non-`@Spec` callable signature recorded to prevent false name capture (F20, G1, Report #15 §2).
 public struct UnannotatedCallable: Sendable, Hashable {
     public var name: String
     public var labels: [String]
     public var enclosingType: String?
+    public var hasDefaultArg: Bool
 
-    public init(name: String, labels: [String], enclosingType: String?) {
+    public init(name: String, labels: [String], enclosingType: String?, hasDefaultArg: Bool = false) {
         self.name = name
         self.labels = labels
         self.enclosingType = enclosingType
+        self.hasDefaultArg = hasDefaultArg
     }
 }
 
@@ -332,6 +334,10 @@ public struct VerificationCatalog: Sendable {
     public var protocolOrExtensionMembers: Set<String>
     /// Types in the corpus that have an inheritance clause (potential protocol conformances) (G1).
     public var typesWithConformances: Set<String>
+    /// All nested type & typealias names declared inside each enclosing scope (Report #15 §2 `n4`, `n9`).
+    public var nestedTypeNamesByScope: [String: Set<String>]
+    /// Global typealias names declared in the corpus (Report #15 §2 `n9`).
+    public var globalTypeAliases: Set<String>
     /// Per-struct soundness blockers (observers/wrappers/computed setters, unencapsulated `@Invariant`s) (F09, F21, G5).
     public var structIssues: [String: String]
     /// Qualified names of functions participating in direct or mutual recursion cycles (F22, RT-FV1).
@@ -345,6 +351,8 @@ public struct VerificationCatalog: Sendable {
         unannotatedCallables: [UnannotatedCallable] = [],
         protocolOrExtensionMembers: Set<String> = [],
         typesWithConformances: Set<String> = [],
+        nestedTypeNamesByScope: [String: Set<String>] = [:],
+        globalTypeAliases: Set<String> = [],
         structIssues: [String: String] = [:]
     ) {
         self.contracts = contracts
@@ -356,6 +364,8 @@ public struct VerificationCatalog: Sendable {
         self.unannotatedCallables = unannotatedCallables
         self.protocolOrExtensionMembers = protocolOrExtensionMembers
         self.typesWithConformances = typesWithConformances
+        self.nestedTypeNamesByScope = nestedTypeNamesByScope
+        self.globalTypeAliases = globalTypeAliases
         self.structIssues = structIssues
         self.cyclicFunctions = []
         self.cyclicFunctions = computeCyclicFunctions()
@@ -422,14 +432,35 @@ public struct VerificationCatalog: Sendable {
         return cyclic
     }
 
-    /// Strict scope-aware, label-aware callee lookup (F20, G1).
+    /// Strict scope-aware, label-aware callee lookup (F20, G1, Report #15 §2 `n1`/`n4`/`n9`).
     public func lookup(callee: String, labels: [String], enclosingType: String? = nil) -> FunctionContract? {
         if callee.contains(".") {
             let dotIdx = callee.lastIndex(of: ".")!
             let typeName = String(callee[..<dotIdx])
             let fnName = String(callee[callee.index(after: dotIdx)...])
+            let headType = String(typeName.split(separator: ".").first ?? Substring(typeName))
+            // Report #15 §2 (`n4_nested_type_qualified`, `n9_typealias_qualified`):
+            // if `headType` is shadowed by a nested type or typealias in `enclosingType` (or any outer
+            // ancestor scope), or by a global typealias, resolve to that inner type first or fail closed!
+            if globalTypeAliases.contains(headType) { return nil }
+            for scope in Self.enclosingScopeChain(enclosingType) {
+                if nestedTypeNamesByScope[scope]?.contains(headType) == true {
+                    let nestedTarget = "\(scope).\(typeName)"
+                    if unannotatedCallables.contains(where: {
+                        $0.enclosingType == nestedTarget && $0.name == fnName
+                            && ($0.labels == labels || ($0.hasDefaultArg && $0.labels.count >= labels.count))
+                    }) {
+                        return nil
+                    }
+                    let nestedMatches = contracts.filter {
+                        $0.enclosingType == nestedTarget && $0.name == fnName && $0.parameters.map(\.label) == labels
+                    }
+                    return nestedMatches.count == 1 ? nestedMatches[0] : nil
+                }
+            }
             if unannotatedCallables.contains(where: {
-                $0.enclosingType == typeName && $0.name == fnName && $0.labels == labels
+                $0.enclosingType == typeName && $0.name == fnName
+                    && ($0.labels == labels || ($0.hasDefaultArg && $0.labels.count >= labels.count))
             }) {
                 return nil
             }
@@ -441,8 +472,12 @@ public struct VerificationCatalog: Sendable {
 
         let scopeChain = Self.enclosingScopeChain(enclosingType)
         for scope in scopeChain {
+            // Report #15 §2 (`n1_default_arg_member`): an unannotated member with default arguments
+            // (`g(_:_: Int = 0)`) wins over a free `@Spec g(_:)` in Swift — fail closed!
             let unannotatedHit = unannotatedCallables.contains {
-                $0.enclosingType == scope && $0.name == callee && $0.labels == labels
+                $0.enclosingType == scope && $0.name == callee
+                    && ($0.labels == labels || $0.labels.count == labels.count
+                        || ($0.hasDefaultArg && $0.labels.count >= labels.count))
             }
             let matches = contracts.filter {
                 $0.enclosingType == scope && $0.name == callee && $0.parameters.map(\.label) == labels
@@ -450,18 +485,14 @@ public struct VerificationCatalog: Sendable {
             if unannotatedHit { return nil }
             if matches.count == 1 { return matches[0] }
             if matches.count > 1 { return nil }
-            if unannotatedCallables.contains(where: {
-                $0.enclosingType == scope && $0.name == callee && $0.labels.count == labels.count
-            }) {
-                return nil
-            }
             if typesWithConformances.contains(scope) && protocolOrExtensionMembers.contains(callee) {
                 return nil
             }
         }
 
         if unannotatedCallables.contains(where: {
-            $0.enclosingType == nil && $0.name == callee && $0.labels == labels
+            $0.enclosingType == nil && $0.name == callee
+                && ($0.labels == labels || ($0.hasDefaultArg && $0.labels.count >= labels.count))
         }) {
             return nil
         }
