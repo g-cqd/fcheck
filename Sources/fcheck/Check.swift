@@ -105,12 +105,24 @@ struct Check: AsyncParsableCommand {
             let sources = loaded.paths.compactMap { path in
                 (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
             }
-            let program = Program(
-                sources: sources,
-                conditions: configuration.conditions,
-                executorTests: configuration.executorTests
-            )
-            causal = CheckThenAct.analyze(program)
+            let needsLargeStack = sources.contains {
+                SafeSwiftParser.scanMaxDepths(utf8: Array($0.source.utf8)).total > SafeSwiftParser.inlineStackSafeDepth
+            }
+            let safeSources = sources.filter {
+                let d = SafeSwiftParser.scanMaxDepths(utf8: Array($0.source.utf8))
+                return d.bracket <= SafeSwiftParser.maxSafeBracketDepth
+                    && d.total <= SafeSwiftParser.maxSafeStructureDepth
+            }
+            let conditions = configuration.conditions
+            let executorTests = configuration.executorTests
+            causal = SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {
+                let program = Program(
+                    sources: safeSources,
+                    conditions: conditions,
+                    executorTests: executorTests
+                )
+                return CheckThenAct.analyze(program)
+            }
             if let cacheLocation, let cacheKey {
                 CorpusResultCache.save(causal, to: cacheLocation, pass: "check-then-act-v1", key: cacheKey)
             }
