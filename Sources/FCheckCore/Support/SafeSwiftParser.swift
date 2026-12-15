@@ -199,6 +199,18 @@ public enum SafeSwiftParser {
                 curChain = 0
                 angleDepth = 0
             }
+            // Report #18 §5: reset `curChain` at top-level declaration keywords so files with
+            // thousands of independent functions never trip the single-expression chain cap!
+            if totalDepth == 0
+                && (matchesKeyword(bytes, at: i, "func") || matchesKeyword(bytes, at: i, "struct")
+                    || matchesKeyword(bytes, at: i, "class") || matchesKeyword(bytes, at: i, "enum")
+                    || matchesKeyword(bytes, at: i, "actor") || matchesKeyword(bytes, at: i, "protocol")
+                    || matchesKeyword(bytes, at: i, "extension") || matchesKeyword(bytes, at: i, "import")
+                    || matchesKeyword(bytes, at: i, "typealias"))
+            {
+                curChain = 0
+                angleDepth = 0
+            }
 
             switch b {
             case 0x28:  // (
@@ -236,6 +248,24 @@ public enum SafeSwiftParser {
             case 0x7D:  // }
                 angleDepth = 0
                 if totalDepth > 0 { totalDepth -= 1 }
+                // Reset `curChain` after `}` UNLESS followed by a continuation (`else`, `.`, `?`, `(`, `[`, `->`),
+                // so `if {} else if {}` chains are still caught while independent functions reset cleanly!
+                var k = i + 1
+                while k < n && (bytes[k] == 0x20 || bytes[k] == 0x09 || bytes[k] == 0x0A || bytes[k] == 0x0D) {
+                    k += 1
+                }
+                let continuesAfterBrace =
+                    k < n
+                    && (bytes[k] == 0x2E || bytes[k] == 0x3F || bytes[k] == 0x28 || bytes[k] == 0x5B
+                        || (bytes[k] == 0x2D && k + 1 < n && bytes[k + 1] == 0x3E)
+                        || matchesKeyword(bytes, at: k, "else"))
+                if !continuesAfterBrace {
+                    curChain = 0
+                }
+            case 0x26, 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x21, 0x5E:  // & | = + - * / % ! ^
+                // Report #18 §5: binary expression operators cannot appear inside a generic `<...>` argument list,
+                // so 150+ unspaced comparisons (`a<b && c<d && ...`) on one line reset `angleDepth` cleanly.
+                angleDepth = 0
             case 0x3C:  // <
                 // Report #17 §2: ONLY count generic angle-bracket `<` (immediately preceded by an
                 // identifier / `]` / `)` with NO whitespace and NOT followed by `=`, `<`, or space),
@@ -291,7 +321,7 @@ public enum SafeSwiftParser {
     /// Ordinary shallow files parse inline with zero thread overhead; deeper files run on an 8 MB
     /// dedicated stack thread so cooperative async threads (512 KB stack) NEVER SIGBUS, and extreme
     /// nesting/chains fail closed in O(N) linear time (Report #13, Report #15 §1).
-    public static func parse(source: String) -> ParseOutcome {
+    public static func parse(source: String, rejectSyntaxErrors: Bool = false) -> ParseOutcome {
         let depths = scanMaxDepths(utf8: Array(source.utf8))
         if depths.bracket > maxSafeBracketDepth {
             return .nestingLimitExceeded(
@@ -329,6 +359,9 @@ public enum SafeSwiftParser {
                 reason:
                     "parser truncated deeply nested syntax (depth \(depths.total)); split expression to keep verification sound"
             )
+        }
+        if rejectSyntaxErrors && tree.hasError {
+            return .nestingLimitExceeded(reason: "source file contains Swift syntax errors")
         }
         return .parsed(tree)
     }

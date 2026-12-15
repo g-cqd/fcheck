@@ -12,7 +12,11 @@ extension BitVecVCGen.Builder {
         var cur = rawExpr
         while true {
             if cur.is(SequenceExprSyntax.self) {
-                cur = BitVecVCGen.foldOperators(cur)
+                let folded = BitVecVCGen.foldOperators(cur)
+                if folded.is(SequenceExprSyntax.self) {
+                    throw .unsupported("unfoldable operator sequence `\(cur.trimmedDescription)` in `\(functionName)`")
+                }
+                cur = folded
                 continue
             }
             if let tuple = cur.as(TupleExprSyntax.self), tuple.elements.count == 1,
