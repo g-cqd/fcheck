@@ -1,5 +1,5 @@
 {
-  "originHash" : "66e4674129f5dc751f11d0dff77bf2ba6b8e7700ecfcfc4e8c131200c0fa88b9",
+  "originHash" : "60d7e81f9812c75f370df02597e191ac93b41d0d9309222e579c570f15577c8b",
   "pins" : [
     {
       "identity" : "aemi",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiFormal.git",
       "state" : {
-        "revision" : "080b6cf6a463bfdeaf0b79ba3eb55ad0e2942604",
-        "version" : "1.1.2"
+        "revision" : "0e1099dfebb33fbd3146178a8a9cc3a8087403fb",
+        "version" : "1.1.3"
       }
     },
     {
