@@ -6,12 +6,23 @@ public struct SpecScan: Sendable {
     public var structs: [StructSpec] = []
     public var invariants: [(type: String, condition: String, path: String, line: Int)] = []
 
-    /// A scanned Swift declaration that shadows a built-in, standard operator, or stdlib type (F20).
+    /// Globally shadowed built-ins, scalar operators, or stdlib types (F20, G1).
     public var shadowedBuiltins: Set<String> = []
-    /// Non-`@Spec` free functions / methods scanned across the corpus so unqualified calls never
-    /// falsely resolve to an unrelated type's `@Spec` method (F20).
-    public var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = []
-    /// Structs whose stored properties are not fully encapsulated or have unsupported property features (F09, F21).
+    /// Built-in names shadowed inside a specific enclosing type (e.g. `S.max`, `S.min`, `S.precondition`) (G1).
+    public var shadowedBuiltinsByScope: [String: Set<String>] = [:]
+    /// Non-`@Spec` free functions / methods scanned across the corpus (F20, G1).
+    public var unannotatedCallables: [UnannotatedCallable] = []
+    /// Member names declared inside protocols or extensions (G1).
+    public var protocolOrExtensionMembers: Set<String> = []
+    /// Types with inheritance clauses (potential protocol conformances) (G1).
+    public var typesWithConformances: Set<String> = []
+    /// All corpus `typealias` names (to catch scalar operator overloads spelled via typealias, G1).
+    public var typeAliasNames: Set<String> = []
+    /// Raw operator overloads `(op, paramTypeSpellings, extendedType)` re-checked with corpus `typeAliasNames` (G1).
+    public var operatorOverloads: [(op: String, paramTypes: [String], enclosingType: String?)] = []
+    /// Types with unannotated `init` / failable `init?` / `mutating func` in extensions (G5).
+    public var extensionInvariantBreaches: [String: String] = [:]
+    /// Structs whose stored properties are not fully encapsulated or have unsupported property features (F09, F21, G5).
     public var structIssues: [String: String] = [:]
 
     public init(path: String, source: SourceFileSyntax) {
@@ -21,7 +32,13 @@ public struct SpecScan: Sendable {
         self.structs = collector.structs
         self.invariants = collector.invariants
         self.shadowedBuiltins = collector.shadowedBuiltins
+        self.shadowedBuiltinsByScope = collector.shadowedBuiltinsByScope
         self.unannotatedCallables = collector.unannotatedCallables
+        self.protocolOrExtensionMembers = collector.protocolOrExtensionMembers
+        self.typesWithConformances = collector.typesWithConformances
+        self.typeAliasNames = collector.typeAliasNames
+        self.operatorOverloads = collector.operatorOverloads
+        self.extensionInvariantBreaches = collector.extensionInvariantBreaches
         self.structIssues = collector.structIssues
         self.contracts = Self.resolveStructTypes(collector.contracts, known: Set(collector.structs.map(\.name)))
     }
@@ -29,22 +46,62 @@ public struct SpecScan: Sendable {
     /// Combines scanned results from multiple files into a corpus-wide ``VerificationCatalog``.
     public static func catalog(from scans: [SpecScan]) -> VerificationCatalog {
         let structs = scans.flatMap(\.structs)
+        let invariantStructNames = Set(structs.filter { !$0.invariants.isEmpty }.map(\.name))
         let contracts = resolveStructTypes(scans.flatMap(\.contracts), known: Set(structs.map(\.name)))
         var shadowed: Set<String> = []
-        var unannotated: [(name: String, arity: Int, enclosingType: String?)] = []
+        var shadowedByScope: [String: Set<String>] = [:]
+        var unannotated: [UnannotatedCallable] = []
+        var protoMembers: Set<String> = []
+        var conformances: Set<String> = []
+        var allAliases: Set<String> = []
+        var allOpOverloads: [(op: String, paramTypes: [String], enclosingType: String?)] = []
         var issues: [String: String] = [:]
         for s in scans {
             shadowed.formUnion(s.shadowedBuiltins)
+            for (scope, names) in s.shadowedBuiltinsByScope {
+                shadowedByScope[scope, default: []].formUnion(names)
+            }
             unannotated.append(contentsOf: s.unannotatedCallables)
+            protoMembers.formUnion(s.protocolOrExtensionMembers)
+            conformances.formUnion(s.typesWithConformances)
+            allAliases.formUnion(s.typeAliasNames)
+            allOpOverloads.append(contentsOf: s.operatorOverloads)
             for (k, v) in s.structIssues { issues[k] = v }
+        }
+        // G1 (`b2`/`b3`/`b4`): flag operator overloads touching scalar types via `Swift.Int32`, `Self`, or `typealias`.
+        for ov in allOpOverloads {
+            let touches =
+                ov.paramTypes.isEmpty
+                || ov.paramTypes.contains { raw in
+                    let norm = Self.normalizeScalarTypeName(raw, enclosingType: ov.enclosingType)
+                    return Collector.trackedScalarTypes.contains(norm) || allAliases.contains(norm)
+                }
+            if touches { shadowed.insert(ov.op) }
+        }
+        // G5 (`a21`/`a23`): flag any extension adding an unannotated `init` or `mutating func` to an `@Invariant` struct.
+        for s in scans {
+            for (typeName, reason) in s.extensionInvariantBreaches where invariantStructNames.contains(typeName) {
+                if issues[typeName] == nil { issues[typeName] = reason }
+            }
         }
         return VerificationCatalog(
             contracts: contracts,
             structs: structs,
             shadowedBuiltins: shadowed,
+            shadowedBuiltinsByScope: shadowedByScope,
             unannotatedCallables: unannotated,
+            protocolOrExtensionMembers: protoMembers,
+            typesWithConformances: conformances,
             structIssues: issues
         )
+    }
+
+    static func normalizeScalarTypeName(_ raw: String, enclosingType: String?) -> String {
+        var s = trimSpaces(raw)
+        if s.hasPrefix("inout ") { s = trimSpaces(String(s.dropFirst(6))) }
+        if s == "Self", let enc = enclosingType { s = enc }
+        if s.hasPrefix("Swift.") { s = String(s.dropFirst(6)) }
+        return s
     }
 
     private static func resolveStructTypes(_ contracts: [FunctionContract], known: Set<String>) -> [FunctionContract] {
@@ -84,11 +141,19 @@ public struct SpecScan: Sendable {
         let path: String
         let converter: SourceLocationConverter
         var scope: [String] = []
+        var genericScopeDepth = 0
+        var inProtocolOrExtensionDepth = 0
         var structs: [StructSpec] = []
         var invariants: [(type: String, condition: String, path: String, line: Int)] = []
         var contracts: [FunctionContract] = []
         var shadowedBuiltins: Set<String> = []
-        var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = []
+        var shadowedBuiltinsByScope: [String: Set<String>] = [:]
+        var unannotatedCallables: [UnannotatedCallable] = []
+        var protocolOrExtensionMembers: Set<String> = []
+        var typesWithConformances: Set<String> = []
+        var typeAliasNames: Set<String> = []
+        var operatorOverloads: [(op: String, paramTypes: [String], enclosingType: String?)] = []
+        var extensionInvariantBreaches: [String: String] = [:]
         var structIssues: [String: String] = [:]
 
         init(path: String, converter: SourceLocationConverter) {
@@ -99,36 +164,55 @@ public struct SpecScan: Sendable {
 
         override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
             let name = node.name.text
+            typeAliasNames.insert(name)
             if Self.trackedBuiltinNames.contains(name) {
                 shadowedBuiltins.insert(name)
             }
             return .skipChildren
         }
 
+        private func recordGenericParams(_ clause: GenericParameterClauseSyntax?) -> Bool {
+            guard let clause else { return false }
+            for param in clause.parameters {
+                if Self.trackedBuiltinNames.contains(param.name.text) {
+                    shadowedBuiltins.insert(param.name.text)
+                }
+            }
+            return !clause.parameters.isEmpty
+        }
+
         override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
             scope.append(node.name.text)
+            if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
             let typeName = scope.joined(separator: ".")
-            let invs = collectInvariants(
+            if node.inheritanceClause != nil { typesWithConformances.insert(typeName) }
+            let (invs, invIssue) = collectInvariants(
                 attributes: node.attributes,
                 leadingTrivia: node.leadingTrivia,
                 typeName: typeName
             )
             var fields: [StructSpec.Field] = []
             var allScalar = true
-            var hasUnsupportedMember: String?
+            var hasUnsupportedMember: String? = invIssue
             var hasExplicitInit = false
             var hasUncheckedInit = false
+            var hasUncheckedMutator = false
             var hasExternalMutableVar = false
 
             for member in node.memberBlock.members {
                 if let initDecl = member.decl.as(InitializerDeclSyntax.self) {
                     hasExplicitInit = true
-                    let hasSpec =
-                        initDecl.attributes.contains { elem in
-                            guard case .attribute(let attr) = elem else { return false }
-                            return isAttribute(attr, named: "Spec")
-                        } || !extractCommentSpec(from: initDecl.leadingTrivia).present == false
-                    if !hasSpec { hasUncheckedInit = true }
+                    let hasSpec = hasSpecAnnotation(attributes: initDecl.attributes, trivia: initDecl.leadingTrivia)
+                    // G5 (`a22_failable_init`): failable `init?` / `init!` is NOT verified by `BitVecVCGen`,
+                    // so it must NEVER count as a verified initializer on an `@Invariant` struct!
+                    if !hasSpec || initDecl.optionalMark != nil { hasUncheckedInit = true }
+                    continue
+                }
+                if let fnDecl = member.decl.as(FunctionDeclSyntax.self) {
+                    let isMutating = fnDecl.modifiers.contains { $0.name.tokenKind == .keyword(.mutating) }
+                    if isMutating && !hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia) {
+                        hasUncheckedMutator = true
+                    }
                     continue
                 }
                 guard let varDecl = member.decl.as(VariableDeclSyntax.self) else { continue }
@@ -167,9 +251,7 @@ public struct SpecScan: Sendable {
                     if hasPropertyWrapper {
                         hasUnsupportedMember = "property wrapper on stored property of `\(typeName)` is unsupported"
                     }
-                    if isVar && !isPrivate {
-                        hasExternalMutableVar = true
-                    }
+                    if isVar && !isPrivate { hasExternalMutableVar = true }
                     guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
                         let typeAnn = binding.typeAnnotation,
                         let specType = SpecType.parse(typeAnn.type.trimmedDescription),
@@ -186,13 +268,17 @@ public struct SpecScan: Sendable {
             }
             if let issue = hasUnsupportedMember {
                 structIssues[typeName] = issue
-            } else if !invs.isEmpty && (!hasExplicitInit || hasUncheckedInit || hasExternalMutableVar) {
+            } else if !invs.isEmpty
+                && (!hasExplicitInit || hasUncheckedInit || hasUncheckedMutator || hasExternalMutableVar)
+            {
                 let reason =
                     !hasExplicitInit
                     ? "`@Invariant` struct `\(typeName)` has a synthesized memberwise initializer that bypasses the invariant (declare a verified `@Spec init` and encapsulate mutable fields as `private`/`private(set)` or `let`)"
                     : hasUncheckedInit
-                        ? "`@Invariant` struct `\(typeName)` has an unverified `init` without `@Spec`"
-                        : "`@Invariant` struct `\(typeName)` exposes mutable `var` stored properties without `private`/`private(set)` encapsulation"
+                        ? "`@Invariant` struct `\(typeName)` has an unverified or failable `init` without `@Spec`"
+                        : hasUncheckedMutator
+                            ? "`@Invariant` struct `\(typeName)` has an unverified `mutating func` without `@Spec`"
+                            : "`@Invariant` struct `\(typeName)` exposes mutable `var` stored properties without `private`/`private(set)` encapsulation"
                 structIssues[typeName] = reason
             }
             if allScalar && !fields.isEmpty {
@@ -201,35 +287,86 @@ public struct SpecScan: Sendable {
             }
             return .visitChildren
         }
-        override func visitPost(_ node: StructDeclSyntax) { scope.removeLast() }
+        override func visitPost(_ node: StructDeclSyntax) {
+            if node.genericParameterClause != nil { genericScopeDepth -= 1 }
+            scope.removeLast()
+        }
 
         override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
             scope.append(node.name.text)
-            _ = collectInvariants(
-                attributes: node.attributes,
-                leadingTrivia: node.leadingTrivia,
-                typeName: scope.joined(separator: ".")
-            )
+            if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
+            let typeName = scope.joined(separator: ".")
+            if node.inheritanceClause != nil { typesWithConformances.insert(typeName) }
+            _ = collectInvariants(attributes: node.attributes, leadingTrivia: node.leadingTrivia, typeName: typeName)
             return .visitChildren
         }
-        override func visitPost(_ node: ClassDeclSyntax) { scope.removeLast() }
+        override func visitPost(_ node: ClassDeclSyntax) {
+            if node.genericParameterClause != nil { genericScopeDepth -= 1 }
+            scope.removeLast()
+        }
 
         override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-            scope.append(node.name.text); return .visitChildren
+            scope.append(node.name.text)
+            if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
+            if node.inheritanceClause != nil { typesWithConformances.insert(scope.joined(separator: ".")) }
+            return .visitChildren
         }
-        override func visitPost(_ node: EnumDeclSyntax) { scope.removeLast() }
+        override func visitPost(_ node: EnumDeclSyntax) {
+            if node.genericParameterClause != nil { genericScopeDepth -= 1 }
+            scope.removeLast()
+        }
 
         override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-            scope.append(node.name.text); return .visitChildren
+            scope.append(node.name.text)
+            if recordGenericParams(node.genericParameterClause) { genericScopeDepth += 1 }
+            if node.inheritanceClause != nil { typesWithConformances.insert(scope.joined(separator: ".")) }
+            return .visitChildren
         }
-        override func visitPost(_ node: ActorDeclSyntax) { scope.removeLast() }
+        override func visitPost(_ node: ActorDeclSyntax) {
+            if node.genericParameterClause != nil { genericScopeDepth -= 1 }
+            scope.removeLast()
+        }
+
+        override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+            scope.append(node.name.text)
+            inProtocolOrExtensionDepth += 1
+            return .visitChildren
+        }
+        override func visitPost(_ node: ProtocolDeclSyntax) {
+            inProtocolOrExtensionDepth -= 1
+            scope.removeLast()
+        }
 
         override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-            scope.append(node.extendedType.trimmedDescription); return .visitChildren
+            let extType = node.extendedType.trimmedDescription
+            scope.append(extType)
+            inProtocolOrExtensionDepth += 1
+            if node.inheritanceClause != nil { typesWithConformances.insert(extType) }
+            // G5 (`a21`/`a23`): scan extension members for unannotated `init`, failable `init?`, or `mutating func`.
+            for member in node.memberBlock.members {
+                if let initDecl = member.decl.as(InitializerDeclSyntax.self) {
+                    let hasSpec = hasSpecAnnotation(attributes: initDecl.attributes, trivia: initDecl.leadingTrivia)
+                    if !hasSpec || initDecl.optionalMark != nil {
+                        extensionInvariantBreaches[extType] =
+                            "`@Invariant` struct `\(extType)` has an unverified or failable `init` in an extension"
+                    }
+                } else if let fnDecl = member.decl.as(FunctionDeclSyntax.self) {
+                    let isMutating = fnDecl.modifiers.contains { $0.name.tokenKind == .keyword(.mutating) }
+                    if isMutating && !hasSpecAnnotation(attributes: fnDecl.attributes, trivia: fnDecl.leadingTrivia) {
+                        extensionInvariantBreaches[extType] =
+                            "`@Invariant` struct `\(extType)` has an unverified `mutating func` in an extension"
+                    }
+                }
+            }
+            return .visitChildren
         }
-        override func visitPost(_ node: ExtensionDeclSyntax) { scope.removeLast() }
+        override func visitPost(_ node: ExtensionDeclSyntax) {
+            inProtocolOrExtensionDepth -= 1
+            scope.removeLast()
+        }
 
         override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+            let hasFnGenerics = recordGenericParams(node.genericParameterClause) || genericScopeDepth > 0
             collectCallable(
                 name: node.name.text,
                 attributes: node.attributes,
@@ -238,6 +375,7 @@ public struct SpecScan: Sendable {
                 parameters: node.signature.parameterClause.parameters,
                 returnSpelling: node.signature.returnClause?.type.trimmedDescription ?? "Void",
                 isInit: false,
+                hasGenerics: hasFnGenerics,
                 body: node.body,
                 decl: DeclSyntax(node)
             )
@@ -246,6 +384,7 @@ public struct SpecScan: Sendable {
 
         override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
             guard !scope.isEmpty, node.optionalMark == nil else { return .skipChildren }
+            let hasInitGenerics = recordGenericParams(node.genericParameterClause) || genericScopeDepth > 0
             collectCallable(
                 name: "init",
                 attributes: node.attributes,
@@ -254,26 +393,39 @@ public struct SpecScan: Sendable {
                 parameters: node.signature.parameterClause.parameters,
                 returnSpelling: scope.joined(separator: "."),
                 isInit: true,
+                hasGenerics: hasInitGenerics,
                 body: node.body,
                 decl: DeclSyntax(node)
             )
             return .skipChildren
         }
 
+        private func hasSpecAnnotation(attributes: AttributeListSyntax, trivia: Trivia) -> Bool {
+            attributes.contains { elem in
+                guard case .attribute(let attr) = elem else { return false }
+                return isAttribute(attr, named: "Spec")
+            } || extractCommentSpec(from: trivia).present
+        }
+
         private func collectInvariants(attributes: AttributeListSyntax, leadingTrivia: Trivia, typeName: String)
-            -> [String]
+            -> (clauses: [String], issue: String?)
         {
             var out: [String] = []
+            var issue: String?
             for element in attributes {
                 guard case .attribute(let attr) = element,
                     isAttribute(attr, named: "Invariant"),
                     case .argumentList(let args) = attr.arguments,
-                    let first = args.first,
-                    let cond = extractStrings(first.expression).first
+                    let first = args.first
                 else { continue }
+                let (strs, bad) = extractStringsStrict(first.expression)
+                if bad || strs.isEmpty {
+                    issue = "`@Invariant` on `\(typeName)` requires a static string literal clause"
+                    continue
+                }
                 let loc = converter.location(for: attr.positionAfterSkippingLeadingTrivia)
-                invariants.append((typeName, cond, path, loc.line))
-                out.append(cond)
+                invariants.append((typeName, strs[0], path, loc.line))
+                out.append(strs[0])
             }
             for line in commentLines(in: leadingTrivia) {
                 if let clause = directivePayload(line, prefixes: ["@fc:invariant", "@fcheck:invariant"]) {
@@ -281,9 +433,10 @@ public struct SpecScan: Sendable {
                     out.append(clause)
                 }
             }
-            return out
+            return (out, issue)
         }
 
+        // swiftlint:disable:next function_parameter_count
         private func collectCallable(
             name: String,
             attributes: AttributeListSyntax,
@@ -292,6 +445,7 @@ public struct SpecScan: Sendable {
             parameters: FunctionParameterListSyntax,
             returnSpelling: String,
             isInit: Bool,
+            hasGenerics: Bool,
             body: CodeBlockSyntax?,
             decl: DeclSyntax
         ) {
@@ -305,27 +459,30 @@ public struct SpecScan: Sendable {
             }
             let comment = extractCommentSpec(from: leadingTrivia)
             let hasExplicitSpec = specAttr != nil || comment.present
+            let currentScope = scope.isEmpty ? nil : scope.joined(separator: ".")
             if !isInit {
+                if inProtocolOrExtensionDepth > 0 {
+                    protocolOrExtensionMembers.insert(name)
+                }
                 if Self.trackedBuiltinNames.contains(name) {
                     if Self.trackedOperators.contains(name) {
-                        // Only flag operator overloads that touch scalar built-in types (Bool/Int*/UInt*);
-                        // Equatable/Comparable `static func == (lhs: MyStruct, rhs: MyStruct)` does NOT shadow scalar ops!
-                        let touchesScalar =
-                            parameters.isEmpty
-                            || parameters.contains(where: {
-                                Self.trackedScalarTypes.contains($0.type.trimmedDescription)
-                            })
-                        if touchesScalar { shadowedBuiltins.insert(name) }
-                    } else if scope.isEmpty {
+                        operatorOverloads.append(
+                            (
+                                op: name, paramTypes: parameters.map { $0.type.trimmedDescription },
+                                enclosingType: currentScope
+                            )
+                        )
+                    } else if let currentScope {
+                        shadowedBuiltinsByScope[currentScope, default: []].insert(name)
+                    } else {
                         shadowedBuiltins.insert(name)
                     }
                 }
                 if !hasExplicitSpec && !isPure {
-                    let isStatic = modifiers.contains(where: {
-                        $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
-                    })
-                    let enc = (scope.isEmpty || isStatic) ? nil : scope.joined(separator: ".")
-                    unannotatedCallables.append((name: name, arity: parameters.count, enclosingType: enc))
+                    let labels = parameters.map { $0.firstName.text }
+                    unannotatedCallables.append(
+                        UnannotatedCallable(name: name, labels: labels, enclosingType: currentScope)
+                    )
                 }
             }
             guard hasExplicitSpec || isPure else { return }
@@ -336,12 +493,22 @@ public struct SpecScan: Sendable {
             var mayTrap = comment.mayTrap
             var mayDiverge = comment.mayDiverge
             var mayThrow = comment.mayThrow
+            var specIssue: String?
             if let specAttr, case .argumentList(let args) = specAttr.arguments {
                 for arg in args {
                     switch arg.label?.text ?? "" {
-                    case "requires": requires += extractStrings(arg.expression)
-                    case "ensures": ensures += extractStrings(arg.expression)
-                    case "decreases": decreases = extractStrings(arg.expression).first
+                    case "requires":
+                        let (strs, bad) = extractStringsStrict(arg.expression)
+                        if bad { specIssue = "`@Spec(requires:)` must use static string literal(s)" }
+                        requires += strs
+                    case "ensures":
+                        let (strs, bad) = extractStringsStrict(arg.expression)
+                        if bad { specIssue = "`@Spec(ensures:)` must use static string literal(s)" }
+                        ensures += strs
+                    case "decreases":
+                        let (strs, bad) = extractStringsStrict(arg.expression)
+                        if bad { specIssue = "`@Spec(decreases:)` must use a static string literal" }
+                        decreases = strs.first
                     case "effects":
                         let text = arg.expression.trimmedDescription
                         if text.contains("mayTrap") { mayTrap = true }
@@ -384,7 +551,7 @@ public struct SpecScan: Sendable {
                 FunctionContract(
                     name: name,
                     qualifiedName: qualified,
-                    enclosingType: scope.isEmpty ? nil : scope.joined(separator: "."),
+                    enclosingType: currentScope,
                     memberKind: memberKind,
                     path: path,
                     line: loc.line,
@@ -400,6 +567,8 @@ public struct SpecScan: Sendable {
                     mayThrow: mayThrow,
                     isPure: isPure,
                     hasExplicitSpec: hasExplicitSpec,
+                    hasGenerics: hasGenerics,
+                    specIssue: specIssue,
                     body: body,
                     codeFingerprint: ProofFingerprint.declaration(decl)
                 )
@@ -464,12 +633,24 @@ private func directivePayload(_ line: String, prefixes: [String]) -> String? {
     return nil
 }
 
-private func extractStrings(_ expr: ExprSyntax) -> [String] {
-    if let literal = expr.as(StringLiteralExprSyntax.self), let text = staticLiteralString(literal) { return [text] }
-    if let array = expr.as(ArrayExprSyntax.self) {
-        return array.elements.compactMap { $0.expression.as(StringLiteralExprSyntax.self).flatMap(staticLiteralString) }
+/// Extracts static string literal(s) from an `@Spec`/`@Invariant` argument and reports `hadInvalid = true`
+/// whenever a non-literal expression (e.g. `"result == 1" + ""` or string interpolation) is encountered (G6).
+private func extractStringsStrict(_ expr: ExprSyntax) -> (strings: [String], hadInvalid: Bool) {
+    if let literal = expr.as(StringLiteralExprSyntax.self) {
+        if let text = staticLiteralString(literal) { return ([text], false) }
+        return ([], true)
     }
-    return []
+    if let array = expr.as(ArrayExprSyntax.self) {
+        var out: [String] = []
+        for elem in array.elements {
+            guard let lit = elem.expression.as(StringLiteralExprSyntax.self), let text = staticLiteralString(lit) else {
+                return (out, true)
+            }
+            out.append(text)
+        }
+        return (out, false)
+    }
+    return ([], true)
 }
 
 func staticLiteralString(_ literal: StringLiteralExprSyntax) -> String? {

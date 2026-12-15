@@ -30,15 +30,21 @@ public enum BitVecVCGen {
         guard let body = contract.body else {
             throw .unsupported("`\(contract.qualifiedName)` has no function body to verify")
         }
+        if let specIssue = contract.specIssue {
+            throw .unsupported(specIssue)
+        }
+        if contract.hasGenerics {
+            throw .unsupported("generic function or generic type member `\(contract.qualifiedName)` is unsupported")
+        }
         guard let returnType = contract.returnType else {
             throw .unsupported(
                 "unsupported return type `\(contract.returnTypeSpelling)` in `\(contract.qualifiedName)`"
             )
         }
-        // F20: reject shadowed stdlib primitive types used in contract signature
+        // F20 / G1: reject shadowed stdlib primitive types used in contract signature
         for typeSpelling in [contract.returnTypeSpelling] + contract.parameters.map(\.typeSpelling) {
             let trimmed = trimSpaces(typeSpelling)
-            if catalog.shadowedBuiltins.contains(trimmed) {
+            if catalog.isBuiltinShadowed(trimmed, in: contract.enclosingType) {
                 throw .unsupported("type `\(trimmed)` is shadowed by a user declaration/typealias in corpus")
             }
         }
@@ -83,6 +89,8 @@ public enum BitVecVCGen {
                 expr,
                 in: LowerContext(
                     env: initialEnv,
+                    oldEnv: builder.initialValues,
+                    enclosingType: contract.enclosingType,
                     pathCond: smtAnd(structuralAssumptions + preconditionTerms),
                     checkTraps: false
                 )
@@ -92,7 +100,14 @@ public enum BitVecVCGen {
         }
         let preConj = smtAnd(structuralAssumptions + preconditionTerms)
 
-        let initialState = ExecState(env: initialEnv, pathCond: preConj, returned: nil)
+        // G3 (`a12_param_field_alias`, `a13_init_swap`): Swift parameters ALWAYS shadow same-named
+        // struct fields, so `self.lo = hi` must NEVER mirror into parameter `lo`!
+        let initialState = ExecState(
+            env: initialEnv,
+            pathCond: preConj,
+            returned: nil,
+            localShadowed: Set(contract.parameters.map(\.name))
+        )
         let isValueReturning = returnType != .void && contract.memberKind != .initializer
         let finalStates = try builder.execBlock(
             body.statements,
@@ -145,12 +160,34 @@ public enum BitVecVCGen {
                 label: "type invariant",
                 states: finalStates,
                 bindResult: false,
-                useStructFieldsOnly: true,
+                structInvariantPrefix: "self",
                 enclosingStruct: structSpec,
                 logic: logic,
                 builder: &builder,
                 into: &obligations
             )
+        }
+        // G5 (`b6_inout_other_invariant`): every `inout` struct parameter with `@Invariant` MUST
+        // preserve its own type invariant on all exit paths!
+        for param in contract.parameters where param.isInout {
+            if case .record(let sName) = param.type,
+                let paramSpec = catalog.structs[sName],
+                !paramSpec.invariants.isEmpty
+            {
+                try appendClauseObligations(
+                    clauses: paramSpec.invariants,
+                    kind: .typeInvariant,
+                    idPrefix: "\(contract.name)_inout_\(param.name)_invariant",
+                    label: "inout parameter `\(param.name)` type invariant",
+                    states: finalStates,
+                    bindResult: false,
+                    structInvariantPrefix: param.name,
+                    enclosingStruct: paramSpec,
+                    logic: logic,
+                    builder: &builder,
+                    into: &obligations
+                )
+            }
         }
         try appendClauseObligations(
             clauses: contract.ensures,
@@ -159,7 +196,7 @@ public enum BitVecVCGen {
             label: "postcondition",
             states: finalStates,
             bindResult: true,
-            useStructFieldsOnly: false,
+            structInvariantPrefix: nil,
             enclosingStruct: enclosingStruct,
             logic: logic,
             builder: &builder,
@@ -218,11 +255,12 @@ public enum BitVecVCGen {
 
     static func bindSelfFields(
         of structSpec: StructSpec,
+        prefix: String = "self",
         from source: [String: TypedTerm],
         into target: inout [String: TypedTerm]
     ) {
         for field in structSpec.fields {
-            if let term = source["self.\(field.name)"] {
+            if let term = source["\(prefix).\(field.name)"] {
                 target[field.name] = term
                 target["self.\(field.name)"] = term
             }
@@ -236,7 +274,7 @@ public enum BitVecVCGen {
         label: String,
         states: [ExecState],
         bindResult: Bool,
-        useStructFieldsOnly: Bool,
+        structInvariantPrefix: String?,
         enclosingStruct: StructSpec?,
         logic: String,
         builder: inout Builder,
@@ -247,18 +285,23 @@ public enum BitVecVCGen {
             var violations: [String] = []
             for state in states {
                 var postEnv: [String: TypedTerm] = [:]
-                if let structSpec = enclosingStruct {
-                    bindSelfFields(of: structSpec, from: state.env, into: &postEnv)
-                }
-                if !useStructFieldsOnly {
-                    // F06: evaluate postconditions in parameter + `self.<field>` + `result` scope only!
+                if let invPrefix = structInvariantPrefix, let structSpec = enclosingStruct {
+                    bindSelfFields(of: structSpec, prefix: invPrefix, from: state.env, into: &postEnv)
+                } else {
+                    if let structSpec = enclosingStruct {
+                        bindSelfFields(of: structSpec, from: state.env, into: &postEnv)
+                    }
+                    // F06 & G2 (`a3_param_shadow_ensures`): non-`inout` Swift parameters are immutable
+                    // and MUST be read from `builder.initialValues` so a local `let a = a &+ 1` inside
+                    // the body can NEVER shadow the parameter in `ensures`!
                     for param in builder.contract.parameters {
-                        if let term = state.env[param.name] {
+                        let sourceEnv = param.isInout ? state.env : builder.initialValues
+                        if let term = sourceEnv[param.name] {
                             postEnv[param.name] = term
                         }
                         if case .record(let sName) = param.type, let sSpec = builder.catalog.structs[sName] {
                             for field in sSpec.fields {
-                                if let fTerm = state.env["\(param.name).\(field.name)"] {
+                                if let fTerm = sourceEnv["\(param.name).\(field.name)"] {
                                     postEnv["\(param.name).\(field.name)"] = fTerm
                                 }
                             }
@@ -269,7 +312,13 @@ public enum BitVecVCGen {
                 // Check for traps inside postcondition/invariant expressions too (c24_ensures_overflow)!
                 let term = try builder.lower(
                     expr,
-                    in: LowerContext(env: postEnv, pathCond: state.pathCond, checkTraps: true)
+                    in: LowerContext(
+                        env: postEnv,
+                        oldEnv: builder.initialValues,
+                        enclosingType: builder.contract.enclosingType,
+                        pathCond: state.pathCond,
+                        checkTraps: true
+                    )
                 )
                 guard term.type == .bool else { throw .unsupported("\(label) `\(clause)` must have type Bool") }
                 violations.append("(and \(state.pathCond) (not \(term.smt)))")
@@ -308,13 +357,15 @@ public enum BitVecVCGen {
 
     struct LowerContext {
         var env: [String: TypedTerm]
+        /// Scope-isolated `old(...)` bindings (caller's `initialValues` at top-level; callee's pre-call args at call sites, G2).
+        var oldEnv: [String: TypedTerm]
+        /// Lexical enclosing type for unqualified call resolution (callee's `enclosingType` inside inlined `@Pure` bodies, G1).
+        var enclosingType: String?
         var pathCond: String
         var checkTraps: Bool
         var depth: Int = 0
         var callDepth: Int = 0
         /// True ONLY at the top level of a statement / assignment RHS / return expr (RT-FV5).
-        /// Nested compound expressions set this to `false` so side-effecting mutating/`inout`
-        /// calls cannot coexist with stale sibling reads of mutated state.
         var allowSideEffectingCall: Bool = false
 
         func nested(
@@ -324,6 +375,8 @@ public enum BitVecVCGen {
         ) -> LowerContext {
             LowerContext(
                 env: env,
+                oldEnv: oldEnv,
+                enclosingType: enclosingType,
                 pathCond: pathCond ?? self.pathCond,
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
@@ -332,9 +385,17 @@ public enum BitVecVCGen {
             )
         }
 
-        func withEnv(_ newEnv: [String: TypedTerm], checkTraps: Bool? = nil, stepCall: Bool = false) -> LowerContext {
+        func withCalleeScope(
+            env newEnv: [String: TypedTerm],
+            oldEnv newOldEnv: [String: TypedTerm],
+            enclosingType newEnclosing: String?,
+            checkTraps: Bool? = nil,
+            stepCall: Bool = false
+        ) -> LowerContext {
             LowerContext(
                 env: newEnv,
+                oldEnv: newOldEnv,
+                enclosingType: newEnclosing,
                 pathCond: pathCond,
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
@@ -361,7 +422,7 @@ public enum BitVecVCGen {
     }
 
     struct Builder {
-        static let maxDepth = 64
+        static let maxDepth = 512
         static let maxPaths = 64
         static let maxCallDepth = 8
 
@@ -377,8 +438,9 @@ public enum BitVecVCGen {
         var callAssumptions: [(pathCond: String, condition: String)] = []
         /// Whether a mutating callee was invoked during the current expression, requiring `self.*` havoc (F08).
         var pendingMutatedSelf = false
-        /// Inout parameter names mutated by a callee during the current expression (F08).
-        var pendingMutatedInouts: Set<String> = []
+        /// Pre-allocated post-call havoc terms for `inout` arguments so callee `ensures` and caller
+        /// post-state bind to the EXACT same post-call value (and fresh slice length!) (F08, G2, G3).
+        var pendingInoutUpdates: [(targetKey: String, freshTerm: TypedTerm)] = []
         var freshCounter = 0
         var usesArrays = false
 
@@ -407,6 +469,24 @@ public enum BitVecVCGen {
             let name = smtIdent("\(prefix)__\(freshCounter)")
             extraDecls.append("(declare-const \(name) \(type.smtSort))")
             return TypedTerm(smt: name, type: type)
+        }
+
+        /// Allocates a fresh symbolic value of `type`, including a fresh `lengthSMT` for dynamic
+        /// slices so `inout` / loop havoc never retains a stale pre-mutation length (G2 `a18_inout_len_change`).
+        mutating func freshHavocTerm(prefix: String, type: SpecType) -> TypedTerm {
+            let base = freshConst(prefix: prefix, type: type)
+            if case .slice(_, let fixedCount) = type {
+                let lenSMT: String
+                if let fixedCount {
+                    lenSMT = "(_ bv\(fixedCount) 64)"
+                } else {
+                    freshCounter += 1
+                    lenSMT = smtIdent("\(prefix)_len__\(freshCounter)")
+                    extraDecls.append("(declare-const \(lenSMT) (_ BitVec 64))")
+                }
+                return TypedTerm(smt: base.smt, type: type, lengthSMT: lenSMT)
+            }
+            return base
         }
 
         mutating func bindSelfIfNeeded(
@@ -451,7 +531,16 @@ public enum BitVecVCGen {
             }
             for inv in spec.invariants {
                 let expr = try BitVecVCGen.parseExpression(inv, context: "invariant")
-                let cond = try lower(expr, in: LowerContext(env: fieldEnv, pathCond: "true", checkTraps: false))
+                let cond = try lower(
+                    expr,
+                    in: LowerContext(
+                        env: fieldEnv,
+                        oldEnv: fieldEnv,
+                        enclosingType: spec.name,
+                        pathCond: "true",
+                        checkTraps: false
+                    )
+                )
                 guard cond.type == .bool else { throw .unsupported("`@Invariant` `\(inv)` must have type Bool") }
                 assumptions.append(cond.smt)
             }
@@ -500,7 +589,9 @@ public enum BitVecVCGen {
     }
 
     static func parseExpression(_ source: String, context: String) throws(VCGenError) -> ExprSyntax {
-        let parsed = Parser.parse(source: source)
+        guard case .parsed(let parsed) = SafeSwiftParser.parse(source: source) else {
+            throw .unsupported("nesting limit exceeded in `\(context)`: `\(source)`")
+        }
         guard parsed.statements.count == 1, case .expr(let expr) = parsed.statements.first?.item, !parsed.hasError
         else {
             throw .unsupported("invalid Swift expression in `\(context)`: `\(source)`")

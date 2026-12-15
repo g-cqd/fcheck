@@ -137,7 +137,7 @@ public enum AemiFormalEngine {
             var finalResult = safety
             if safety.verdict == .ok {
                 for prop in config.properties {
-                    let live = try TLCChecker.checkEventually(
+                    let live = try TLCChecker.checkProperty(
                         module: module,
                         config: config,
                         property: prop,

@@ -33,7 +33,9 @@ enum Suppressions {
         guard let bytes = try? BoundedFileReader.read(path: path, cap: BoundedFileReader.sourceByteCap),
             grammar.containsMarker(String(decoding: bytes, as: UTF8.self))
         else { return SuppressionTable(directives: []) }
-        let tree = Parser.parse(source: String(decoding: bytes, as: UTF8.self))
+        guard case .parsed(let tree) = SafeSwiftParser.parse(source: String(decoding: bytes, as: UTF8.self)) else {
+            return SuppressionTable(directives: [])
+        }
         let converter = SourceLocationConverter(fileName: path, tree: tree)
         let directives = grammar.scan(tree: tree, converter: converter) { comment, line in
             grammar.parse(comment: comment, line: line, rule: RuleID.init(rawValue:))

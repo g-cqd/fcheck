@@ -17,26 +17,38 @@ public enum FactsExtractor {
         classification: ProjectClassification? = nil,
         conditions: CompilationConditions = CompilationConditions()
     ) -> FileFacts {
-        let parsed = Parser.parse(source: source)
-        let region = classification?.classify(path, tree: parsed).region.rawValue ?? 0
-        // The inactive clauses are blanked in place, so every line of the code that stays is where it was.
-        let tree =
-            conditions.isRequested
-            ? conditions.activeSource(Array(source.utf8), tree: parsed).map {
-                Parser.parse(source: String(decoding: $0, as: UTF8.self))
-            } ?? parsed : parsed
-        // Extraction recurses once per level of the tree; past the limit the file is listed, not walked.
-        if SyntaxDepth.exceeds(tree) {
-            return FileFacts(
-                path: path,
-                types: [],
-                degraded: "nested deeper than \(SyntaxDepth.defaultLimit) levels; not modelled",
-                region: region
-            )
+        let depths = SafeSwiftParser.scanMaxDepths(utf8: Array(source.utf8))
+        let needsLargeStack = depths.total > SafeSwiftParser.inlineStackSafeDepth
+        let parsed: SourceFileSyntax
+        switch SafeSwiftParser.parse(source: source) {
+        case .parsed(let t):
+            parsed = t
+        case .nestingLimitExceeded(let reason):
+            return FileFacts(path: path, types: [], degraded: reason, region: 0)
         }
-        var facts = DeclarationExtractor.extract(from: tree, path: path)
-        facts.region = region
-        return facts
+        return SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {
+            let region = classification?.classify(path, tree: parsed).region.rawValue ?? 0
+            let tree: SourceFileSyntax
+            if conditions.isRequested, let activeBytes = conditions.activeSource(Array(source.utf8), tree: parsed) {
+                switch SafeSwiftParser.parse(source: String(decoding: activeBytes, as: UTF8.self)) {
+                case .parsed(let t): tree = t
+                case .nestingLimitExceeded: tree = parsed
+                }
+            } else {
+                tree = parsed
+            }
+            if SyntaxDepth.exceeds(tree) {
+                return FileFacts(
+                    path: path,
+                    types: [],
+                    degraded: "nested deeper than \(SyntaxDepth.defaultLimit) levels; not modelled",
+                    region: region
+                )
+            }
+            var facts = DeclarationExtractor.extract(from: tree, path: path)
+            facts.region = region
+            return facts
+        }
     }
 
     /// As ``extract(source:path:classification:)``, from the file's UTF-8 bytes. Invalid UTF-8 is replaced, not

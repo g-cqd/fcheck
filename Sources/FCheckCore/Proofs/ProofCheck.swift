@@ -404,6 +404,16 @@ public enum ProofCheck {
                 )
                 continue
             }
+            // Report #14 C (`proofs/lean1`, `proofs/tla1`): a proof citation MUST resolve to an
+            // actually verified theorem/lemma (Lean/Rocq) or checked invariant/property (TLA+) —
+            // never a plain `def`/`structure` statement or an unchecked TLA+ definition!
+            if let invalidKindMsg = Self.validateCitedDeclarationKind(
+                prover: annotation.prover,
+                kind: declaration.kind,
+                reference: annotation.reference
+            ) {
+                findings.append(finding(.proofAdmitted, invalidKindMsg))
+            }
             let extra = (declaration.axioms ?? []).filter { !allowed.contains($0) }
             if !extra.isEmpty {
                 findings.append(
@@ -446,6 +456,31 @@ public enum ProofCheck {
                 $1.path ?? "", $1.line ?? 0, $1.column ?? 0, $1.rule.rawValue
             )
         }
+    }
+
+    private static func validateCitedDeclarationKind(prover: String, kind: String?, reference: String) -> String? {
+        guard let kind else { return nil }
+        switch prover {
+        case "lean":
+            let allowedLean: Set<String> = ["theorem", "lemma"]
+            if !allowedLean.contains(kind) {
+                return "\(reference) has Lean kind `\(kind)` (only proved `theorem`/`lemma` declarations may be cited)"
+            }
+        case "tla":
+            let allowedTLA: Set<String> = ["invariant", "property", "theorem"]
+            if !allowedTLA.contains(kind) {
+                return
+                    "\(reference) is a TLA+ `\(kind)` not listed as an INVARIANT/PROPERTY in the .cfg (unchecked definition)"
+            }
+        case "rocq":
+            let allowedRocq: Set<String> = ["theorem", "lemma", "proposition", "corollary", "fact", "remark"]
+            if !allowedRocq.contains(kind.lowercased()) {
+                return "\(reference) has Rocq kind `\(kind)` (only proved theorem/lemma declarations may be cited)"
+            }
+        default:
+            break
+        }
+        return nil
     }
 
     /// The lock for the cited statements and Swift declarations as they are now.

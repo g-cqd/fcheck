@@ -100,12 +100,19 @@ struct Proofs: AsyncParsableCommand {
         let filter = configuration.pathFilter
         for file in roots.flatMap({ Self.swiftFiles($0, excluded: { filter.excludes($0) }) }) {
             guard let bytes = try? BoundedFileReader.read(path: file, cap: 16 << 20) else { continue }
-            let scan = ProofAnnotationScan(
-                path: file,
-                source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))
-            )
-            annotations += scan.annotations
-            problems += scan.problems.map { (file, $0.line, $0.column, $0.message) }
+            let src = String(decoding: bytes, as: UTF8.self)
+            let needsLargeStack =
+                SafeSwiftParser.scanMaxDepths(utf8: bytes).total > SafeSwiftParser.inlineStackSafeDepth
+            switch SafeSwiftParser.parse(source: src) {
+            case .parsed(let tree):
+                let scan = SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {
+                    ProofAnnotationScan(path: file, source: tree)
+                }
+                annotations += scan.annotations
+                problems += scan.problems.map { (file, $0.line, $0.column, $0.message) }
+            case .nestingLimitExceeded(let reason):
+                problems.append((file, 1, 1, "cannot parse file: \(reason)"))
+            }
         }
 
         // What the provers say about the names cited.

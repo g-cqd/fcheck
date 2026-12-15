@@ -48,7 +48,7 @@ public indirect enum SpecType: Equatable, Hashable, Sendable {
         let argsRaw = String(s[s.index(after: lt)..<s.index(before: s.endIndex)])
         let args = argsRaw.split(separator: ",").map { trimSpaces(String($0)) }
         switch base {
-        case "Span", "MutableSpan", "Array", "UnsafeBufferPointer", "UnsafeMutableBufferPointer":
+        case "Span", "MutableSpan", "Array":
             guard args.count == 1, let elem = parseScalar(args[0]), elem != .void else { return nil }
             return .slice(element: elem, fixedCount: nil)
         case "InlineArray":
@@ -249,6 +249,8 @@ public struct FunctionContract: Sendable {
     public var mayThrow: Bool
     public var isPure: Bool
     public var hasExplicitSpec: Bool
+    public var hasGenerics: Bool
+    public var specIssue: String?
     public var body: CodeBlockSyntax?
     public var codeFingerprint: String
 
@@ -273,6 +275,8 @@ public struct FunctionContract: Sendable {
         mayThrow: Bool,
         isPure: Bool,
         hasExplicitSpec: Bool = true,
+        hasGenerics: Bool = false,
+        specIssue: String? = nil,
         body: CodeBlockSyntax?,
         codeFingerprint: String
     ) {
@@ -294,8 +298,23 @@ public struct FunctionContract: Sendable {
         self.mayThrow = mayThrow
         self.isPure = isPure
         self.hasExplicitSpec = hasExplicitSpec
+        self.hasGenerics = hasGenerics
+        self.specIssue = specIssue
         self.body = body
         self.codeFingerprint = codeFingerprint
+    }
+}
+
+/// Non-`@Spec` callable signature recorded to prevent false name capture (F20, G1).
+public struct UnannotatedCallable: Sendable, Hashable {
+    public var name: String
+    public var labels: [String]
+    public var enclosingType: String?
+
+    public init(name: String, labels: [String], enclosingType: String?) {
+        self.name = name
+        self.labels = labels
+        self.enclosingType = enclosingType
     }
 }
 
@@ -303,11 +322,17 @@ public struct FunctionContract: Sendable {
 public struct VerificationCatalog: Sendable {
     public var contracts: [FunctionContract]
     public var structs: [String: StructSpec]
-    /// Built-in names (`min`, `max`, `precondition`, `assert`, `Int32`, `+`, `&+`, etc.) shadowed in the corpus (F20).
+    /// Globally shadowed built-in names (`min`, `max`, `precondition`, `assert`, `Int32`, `+`, etc.) (F20, G1).
     public var shadowedBuiltins: Set<String>
-    /// Non-`@Spec` callables in the corpus, used to prevent cross-type name capture (F20).
-    public var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)]
-    /// Per-struct soundness blockers (property observers/wrappers, computed setters, unencapsulated `@Invariant`s) (F09, F21).
+    /// Built-in names shadowed inside a specific enclosing type (e.g. `S.max`, `S.min`, `S.precondition`) (G1).
+    public var shadowedBuiltinsByScope: [String: Set<String>]
+    /// Non-`@Spec` callables in the corpus, used to prevent cross-type or label-overload name capture (F20, G1).
+    public var unannotatedCallables: [UnannotatedCallable]
+    /// Member names declared inside any `protocol` or `extension` in the corpus (G1).
+    public var protocolOrExtensionMembers: Set<String>
+    /// Types in the corpus that have an inheritance clause (potential protocol conformances) (G1).
+    public var typesWithConformances: Set<String>
+    /// Per-struct soundness blockers (observers/wrappers/computed setters, unencapsulated `@Invariant`s) (F09, F21, G5).
     public var structIssues: [String: String]
     /// Qualified names of functions participating in direct or mutual recursion cycles (F22, RT-FV1).
     public var cyclicFunctions: Set<String>
@@ -316,7 +341,10 @@ public struct VerificationCatalog: Sendable {
         contracts: [FunctionContract] = [],
         structs: [StructSpec] = [],
         shadowedBuiltins: Set<String> = [],
-        unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)] = [],
+        shadowedBuiltinsByScope: [String: Set<String>] = [:],
+        unannotatedCallables: [UnannotatedCallable] = [],
+        protocolOrExtensionMembers: Set<String> = [],
+        typesWithConformances: Set<String> = [],
         structIssues: [String: String] = [:]
     ) {
         self.contracts = contracts
@@ -324,19 +352,42 @@ public struct VerificationCatalog: Sendable {
         for s in structs { byName[s.name] = s }
         self.structs = byName
         self.shadowedBuiltins = shadowedBuiltins
+        self.shadowedBuiltinsByScope = shadowedBuiltinsByScope
         self.unannotatedCallables = unannotatedCallables
+        self.protocolOrExtensionMembers = protocolOrExtensionMembers
+        self.typesWithConformances = typesWithConformances
         self.structIssues = structIssues
         self.cyclicFunctions = []
         self.cyclicFunctions = computeCyclicFunctions()
     }
 
+    /// Returns `true` if built-in `name` is shadowed globally or in `enclosingType` (or any outer ancestor type) (G1).
+    public func isBuiltinShadowed(_ name: String, in enclosingType: String?) -> Bool {
+        if shadowedBuiltins.contains(name) { return true }
+        for scope in Self.enclosingScopeChain(enclosingType) {
+            if shadowedBuiltinsByScope[scope]?.contains(name) == true { return true }
+        }
+        return false
+    }
+
+    static func enclosingScopeChain(_ enclosingType: String?) -> [String] {
+        guard let enclosingType, !enclosingType.isEmpty else { return [] }
+        let parts = enclosingType.split(separator: ".").map(String.init)
+        var chain: [String] = []
+        for count in stride(from: parts.count, through: 1, by: -1) {
+            chain.append(parts.prefix(count).joined(separator: "."))
+        }
+        return chain
+    }
+
     private func computeCyclicFunctions() -> Set<String> {
         final class CallCollector: SyntaxVisitor {
-            var calls: [(name: String, arity: Int)] = []
+            var calls: [(name: String, labels: [String])] = []
             override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
                 let raw = node.calledExpression.trimmedDescription
                 let clean = raw.hasPrefix("Self.") ? String(raw.dropFirst(5)) : raw
-                calls.append((clean, node.arguments.count))
+                let labels = node.arguments.map { $0.label?.text ?? "_" }
+                calls.append((clean, labels))
                 return .visitChildren
             }
         }
@@ -347,7 +398,7 @@ public struct VerificationCatalog: Sendable {
             collector.walk(body)
             var targets: Set<String> = []
             for call in collector.calls {
-                if let target = lookup(callee: call.name, arity: call.arity, enclosingType: c.enclosingType) {
+                if let target = lookup(callee: call.name, labels: call.labels, enclosingType: c.enclosingType) {
                     targets.insert(target.qualifiedName)
                 }
             }
@@ -371,44 +422,51 @@ public struct VerificationCatalog: Sendable {
         return cyclic
     }
 
-    /// Strict scope-aware callee lookup (F20):
-    /// - Inside `enclosingType`, checks members of `enclosingType` first, then top-level free functions.
-    /// - Outside any type (or when calling unqualified), ONLY resolves top-level free functions
-    ///   (NEVER captures another struct's method of the same name!).
-    /// - If an unannotated callable in the matching scope matches `(callee, arity)`, returns `nil`
-    ///   so verification fails closed rather than binding the wrong `@Spec`.
-    public func lookup(callee: String, arity: Int, enclosingType: String? = nil) -> FunctionContract? {
-        if let enclosing = enclosingType {
-            let sameType = contracts.filter {
-                $0.enclosingType == enclosing && $0.name == callee && $0.parameters.count == arity
-            }
-            if sameType.count == 1 { return sameType[0] }
-            if sameType.count > 1 { return nil }
+    /// Strict scope-aware, label-aware callee lookup (F20, G1).
+    public func lookup(callee: String, labels: [String], enclosingType: String? = nil) -> FunctionContract? {
+        if callee.contains(".") {
+            let dotIdx = callee.lastIndex(of: ".")!
+            let typeName = String(callee[..<dotIdx])
+            let fnName = String(callee[callee.index(after: dotIdx)...])
             if unannotatedCallables.contains(where: {
-                $0.enclosingType == enclosing && $0.name == callee && $0.arity == arity
+                $0.enclosingType == typeName && $0.name == fnName && $0.labels == labels
             }) {
                 return nil
             }
-        }
-        if callee.contains(".") {
-            let parts = callee.split(separator: ".")
-            if parts.count == 2 {
-                let typeName = String(parts[0])
-                let fnName = String(parts[1])
-                let matches = contracts.filter {
-                    $0.enclosingType == typeName && $0.name == fnName && $0.parameters.count == arity
-                }
-                return matches.count == 1 ? matches[0] : nil
+            let matches = contracts.filter {
+                $0.enclosingType == typeName && $0.name == fnName && $0.parameters.map(\.label) == labels
             }
-            return nil
+            return matches.count == 1 ? matches[0] : nil
         }
+
+        let scopeChain = Self.enclosingScopeChain(enclosingType)
+        for scope in scopeChain {
+            let unannotatedHit = unannotatedCallables.contains {
+                $0.enclosingType == scope && $0.name == callee && $0.labels == labels
+            }
+            let matches = contracts.filter {
+                $0.enclosingType == scope && $0.name == callee && $0.parameters.map(\.label) == labels
+            }
+            if unannotatedHit { return nil }
+            if matches.count == 1 { return matches[0] }
+            if matches.count > 1 { return nil }
+            if unannotatedCallables.contains(where: {
+                $0.enclosingType == scope && $0.name == callee && $0.labels.count == labels.count
+            }) {
+                return nil
+            }
+            if typesWithConformances.contains(scope) && protocolOrExtensionMembers.contains(callee) {
+                return nil
+            }
+        }
+
         if unannotatedCallables.contains(where: {
-            $0.enclosingType == nil && $0.name == callee && $0.arity == arity
+            $0.enclosingType == nil && $0.name == callee && $0.labels == labels
         }) {
             return nil
         }
         let freeMatches = contracts.filter {
-            $0.enclosingType == nil && $0.name == callee && $0.parameters.count == arity
+            $0.enclosingType == nil && $0.name == callee && $0.parameters.map(\.label) == labels
         }
         return freeMatches.count == 1 ? freeMatches[0] : nil
     }

@@ -8,7 +8,7 @@ extension BitVecVCGen.Builder {
         in ctx: BitVecVCGen.LowerContext,
         expectedType: SpecType?
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
-        if catalog.shadowedBuiltins.contains(op) {
+        if catalog.isBuiltinShadowed(op, in: ctx.enclosingType) {
             throw .unsupported("operator `\(op)` is shadowed by a user declaration in corpus")
         }
         if op == "&&" || op == "||" {
@@ -136,18 +136,25 @@ extension BitVecVCGen.Builder {
             }
             let smtOp = Self.divRemSMTOp(isDiv: op == "/", signed: signed)
             return .init(smt: "(\(smtOp) \(lhs) \(rhs))", type: type)
-        case "<<", ">>", "&<<", "&>>":
-            let masking = op.hasPrefix("&")
-            if !masking && checkTraps {
+        case "<<", ">>":
+            if checkTraps {
                 let inRange =
                     signed
                     ? "(and (bvsge \(rhs) (_ bv0 \(bits))) (bvslt \(rhs) (_ bv\(bits) \(bits))))"
                     : "(bvult \(rhs) (_ bv\(bits) \(bits)))"
                 addTrapCheck("shift amount is within 0..<\(bits)", pathCond: pathCond, condition: inRange)
             }
-            let shiftOp = Self.shiftSMTOp(isLeft: op.hasSuffix("<<"), signed: signed)
-            let amount = masking ? "(bvand \(rhs) (_ bv\(bits - 1) \(bits)))" : rhs
-            return .init(smt: "(\(shiftOp) \(lhs) \(amount))", type: type)
+            // G4 (`a9_neg_shift_maytrap`, `a10_requires_shift`): emit EXACT Swift smart-shift semantics
+            // (handling negative shift amounts by reversing direction, and overshifts `|rhs| >= bits`
+            // by zeroing / sign-filling), so `.mayTrap` and `requires` clauses are 100% bit-exact!
+            let isLeft = op == "<<"
+            return .init(
+                smt: Self.swiftSmartShiftSMT(lhs: lhs, rhs: rhs, bits: bits, signed: signed, isLeft: isLeft),
+                type: type
+            )
+        case "&<<", "&>>":
+            let shiftOp = Self.shiftSMTOp(isLeft: op == "&<<", signed: signed)
+            return .init(smt: "(\(shiftOp) \(lhs) (bvand \(rhs) (_ bv\(bits - 1) \(bits))))", type: type)
         default:
             throw .unsupported("unsupported binary operator `\(op)`")
         }
@@ -178,6 +185,23 @@ extension BitVecVCGen.Builder {
     static func shiftSMTOp(isLeft: Bool, signed: Bool) -> String {
         if isLeft { return "bvshl" }
         return signed ? "bvashr" : "bvlshr"
+    }
+
+    static func swiftSmartShiftSMT(lhs: String, rhs: String, bits: Int, signed: Bool, isLeft: Bool) -> String {
+        let zero = "(_ bv0 \(bits))"
+        let widthBV = "(_ bv\(bits) \(bits))"
+        let signFill = signed ? "(ite (bvslt \(lhs) \(zero)) (bvnot \(zero)) \(zero))" : zero
+        let fwdOp = shiftSMTOp(isLeft: isLeft, signed: signed)
+        let fwdOvershift = isLeft ? zero : signFill
+        if !signed {
+            return "(ite (bvult \(rhs) \(widthBV)) (\(fwdOp) \(lhs) \(rhs)) \(fwdOvershift))"
+        }
+        let revOp = shiftSMTOp(isLeft: !isLeft, signed: true)
+        let revOvershift = isLeft ? signFill : zero
+        let negRhs = "(bvneg \(rhs))"
+        let posBranch = "(ite (bvslt \(rhs) \(widthBV)) (\(fwdOp) \(lhs) \(rhs)) \(fwdOvershift))"
+        let negBranch = "(ite (bvult \(negRhs) \(widthBV)) (\(revOp) \(lhs) \(negRhs)) \(revOvershift))"
+        return "(ite (bvsge \(rhs) \(zero)) \(posBranch) \(negBranch))"
     }
 
     func lowerIntLiteral(_ raw: String, type: SpecType) throws(VCGenError) -> BitVecVCGen.TypedTerm {

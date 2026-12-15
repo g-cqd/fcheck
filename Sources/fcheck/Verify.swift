@@ -111,7 +111,20 @@ struct Verify: AsyncParsableCommand {
         for file in files {
             do {
                 let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
-                scans.append(SpecScan(path: file, source: Parser.parse(source: String(decoding: bytes, as: UTF8.self))))
+                let src = String(decoding: bytes, as: UTF8.self)
+                let depths = SafeSwiftParser.scanMaxDepths(utf8: bytes)
+                let needsLargeStack = depths.total > SafeSwiftParser.inlineStackSafeDepth
+                switch SafeSwiftParser.parse(source: src) {
+                case .parsed(let tree):
+                    scans.append(
+                        SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {
+                            SpecScan(path: file, source: tree)
+                        }
+                    )
+                case .nestingLimitExceeded(let reason):
+                    // Report #13: fail closed without crashing on deeply nested Swift syntax!
+                    readErrors.append((path: file, reason: reason))
+                }
             } catch {
                 // F23: never silently drop unreadable or oversized files; report error and exit non-zero!
                 readErrors.append((path: file, reason: "\(error)"))

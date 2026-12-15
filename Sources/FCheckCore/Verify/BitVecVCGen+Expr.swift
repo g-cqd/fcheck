@@ -9,17 +9,21 @@ extension BitVecVCGen.Builder {
         guard ctx.depth <= Self.maxDepth else {
             throw .unsupported("expression depth exceeded \(Self.maxDepth) in `\(functionName)`")
         }
-        let expr = rawExpr.is(SequenceExprSyntax.self) ? BitVecVCGen.foldOperators(rawExpr) : rawExpr
-
-        if let tuple = expr.as(TupleExprSyntax.self), tuple.elements.count == 1,
-            let inner = tuple.elements.first?.expression
-        {
-            return try lower(
-                inner,
-                in: ctx.nested(allowSideEffectingCall: ctx.allowSideEffectingCall),
-                expectedType: expectedType
-            )
+        var cur = rawExpr
+        while true {
+            if cur.is(SequenceExprSyntax.self) {
+                cur = BitVecVCGen.foldOperators(cur)
+                continue
+            }
+            if let tuple = cur.as(TupleExprSyntax.self), tuple.elements.count == 1,
+                let inner = tuple.elements.first?.expression
+            {
+                cur = inner
+                continue
+            }
+            break
         }
+        let expr = cur
         if let boolLit = expr.as(BooleanLiteralExprSyntax.self) {
             return .init(smt: boolLit.literal.text, type: .bool)
         }
@@ -74,15 +78,61 @@ extension BitVecVCGen.Builder {
             )
         }
         if let infix = expr.as(InfixOperatorExprSyntax.self) {
+            return try lowerBinaryChain(infix, in: ctx.nested(), expectedType: expectedType)
+        }
+        throw .unsupported("unsupported expression `\(expr.trimmedDescription)` in `\(functionName)`")
+    }
+
+    /// Iteratively flattens left-associative binary operator chains (e.g. `0 &+ 0 &+ ... &+ 0` of
+    /// 200+ terms) without host stack recursion (Report #13)!
+    private mutating func lowerBinaryChain(
+        _ root: InfixOperatorExprSyntax,
+        in ctx: BitVecVCGen.LowerContext,
+        expectedType: SpecType?
+    ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
+        let rootOp = root.operator.trimmedDescription
+        if rootOp == "&&" || rootOp == "||" {
             return try lowerBinaryExpr(
-                op: infix.operator.trimmedDescription,
-                lhsExpr: infix.leftOperand,
-                rhsExpr: infix.rightOperand,
-                in: ctx.nested(),
+                op: rootOp,
+                lhsExpr: root.leftOperand,
+                rhsExpr: root.rightOperand,
+                in: ctx,
                 expectedType: expectedType
             )
         }
-        throw .unsupported("unsupported expression `\(expr.trimmedDescription)` in `\(functionName)`")
+        var steps: [(op: String, rhs: ExprSyntax)] = []
+        var cur: ExprSyntax = ExprSyntax(root)
+        while let inf = cur.as(InfixOperatorExprSyntax.self) {
+            let op = inf.operator.trimmedDescription
+            if op == "&&" || op == "||" { break }
+            steps.append((op: op, rhs: inf.rightOperand))
+            cur = inf.leftOperand
+            while let tuple = cur.as(TupleExprSyntax.self), tuple.elements.count == 1,
+                let inner = tuple.elements.first?.expression
+            {
+                cur = inner
+            }
+        }
+        if steps.count <= 1 {
+            return try lowerBinaryExpr(
+                op: rootOp,
+                lhsExpr: root.leftOperand,
+                rhsExpr: root.rightOperand,
+                in: ctx,
+                expectedType: expectedType
+            )
+        }
+        let opHint: SpecType? =
+            ["==", "!=", "<", "<=", ">", ">="].contains(steps[0].op) ? nil : expectedType
+        var acc = try lower(cur, in: ctx.nested(), expectedType: opHint)
+        for step in steps.reversed() {
+            if catalog.isBuiltinShadowed(step.op, in: ctx.enclosingType) {
+                throw .unsupported("operator `\(step.op)` is shadowed by a user declaration in corpus")
+            }
+            let rhs = try lower(step.rhs, in: ctx.nested(), expectedType: acc.type)
+            acc = try applyBinary(op: step.op, lhs: acc, rhs: rhs, pathCond: ctx.pathCond, checkTraps: ctx.checkTraps)
+        }
+        return acc
     }
 
     struct ResolvedSliceAccess {
@@ -178,6 +228,9 @@ extension BitVecVCGen.Builder {
         if op == "-", let intLit = prefix.expression.as(IntegerLiteralExprSyntax.self) {
             return try lowerIntLiteral("-\(intLit.literal.text)", type: expectedType ?? .int(bits: 64, signed: true))
         }
+        if catalog.isBuiltinShadowed(op, in: ctx.enclosingType) {
+            throw .unsupported("prefix operator `\(op)` is shadowed by a user declaration in corpus")
+        }
         let operand = try lower(prefix.expression, in: ctx, expectedType: expectedType)
         switch op {
         case "!":
@@ -215,7 +268,9 @@ extension BitVecVCGen.Builder {
         let args = Array(call.arguments)
         if callee == "old", let first = args.first?.expression {
             let key = first.trimmedDescription
-            guard let initial = initialValues[key] else {
+            // G2 (`a1_old_leak`): resolve `old(...)` strictly from `ctx.oldEnv` (callee's own pre-call
+            // state at call sites, caller's `initialValues` at top-level) — NEVER leak caller state!
+            guard let initial = ctx.oldEnv[key] else {
                 throw .unsupported("`old(\(key))` refers to non-parameter / non-field name")
             }
             return initial
@@ -233,8 +288,8 @@ extension BitVecVCGen.Builder {
             return .init(smt: "(=> \(lhs.smt) \(rhs.smt))", type: .bool)
         }
         if callee == "min" || callee == "max", args.count == 2 {
-            // F20: if a user function shadows `min`/`max`, fail closed!
-            if catalog.shadowedBuiltins.contains(callee) {
+            // F20 & G1 (`a7_member_max_shadow`, `b9_static_member_min`): check global AND enclosing-scope shadowing!
+            if catalog.isBuiltinShadowed(callee, in: ctx.enclosingType) {
                 throw .unsupported("`\(callee)` is shadowed by a user declaration in corpus")
             }
             let lhs = try lower(args[0].expression, in: ctx, expectedType: expectedType)
@@ -247,13 +302,14 @@ extension BitVecVCGen.Builder {
         }
         // Fixed-width Swift integer conversions: `T(x)`, `T(truncatingIfNeeded: x)`, `T(bitPattern: x)`.
         if let targetType = SpecType.parse(callee), case .int = targetType, args.count == 1 {
-            if catalog.shadowedBuiltins.contains(callee) {
+            if catalog.isBuiltinShadowed(callee, in: ctx.enclosingType) {
                 throw .unsupported("type `\(callee)` is shadowed by a user declaration in corpus")
             }
             return try lowerIntConversion(to: targetType, arg: args[0], in: ctx)
         }
         let lookupName = callee.hasPrefix("Self.") ? String(callee.dropFirst(5)) : callee
-        if let target = catalog.lookup(callee: lookupName, arity: args.count, enclosingType: contract.enclosingType) {
+        let argLabels = args.map { $0.label?.text ?? "_" }
+        if let target = catalog.lookup(callee: lookupName, labels: argLabels, enclosingType: ctx.enclosingType) {
             return try lowerCatalogCall(target, arguments: args, in: ctx)
         }
         throw .unsupported("unsupported function call `\(call.trimmedDescription)` in `\(functionName)`")
@@ -389,35 +445,62 @@ extension BitVecVCGen.Builder {
         guard let calleeRet = callee.returnType, calleeRet != .void, calleeRet.isScalar else {
             throw .unsupported("modular call to `\(callee.qualifiedName)` requires a scalar return type")
         }
-        var callEnv: [String: BitVecVCGen.TypedTerm] = [:]
+        var preCallEnv: [String: BitVecVCGen.TypedTerm] = [:]
         // Pass enclosing `self.*` fields into instance/mutating callee environments
         if callee.memberKind == .instanceMethod || callee.memberKind == .mutatingMethod,
             let enc = callee.enclosingType, let structSpec = catalog.structs[enc]
         {
-            BitVecVCGen.bindSelfFields(of: structSpec, from: ctx.env, into: &callEnv)
+            BitVecVCGen.bindSelfFields(of: structSpec, from: ctx.env, into: &preCallEnv)
         }
+        var postCallEnv = preCallEnv
         for (param, arg) in zip(callee.parameters, arguments) {
             if param.isInout {
-                // F08: track mutated inout arguments so caller's binding is havoc'd
-                if let inoutExpr = arg.expression.as(InOutExprSyntax.self),
-                    let base = inoutExpr.expression.as(DeclReferenceExprSyntax.self)?.baseName.text
-                {
-                    pendingMutatedInouts.insert(base)
-                    callEnv[param.name] = try lower(inoutExpr.expression, in: argCtx, expectedType: param.type)
-                } else {
+                // F08, G2 (`a2_inout_ensures_pre`, `a18_inout_len_change`), G3 (`a17_inout_field_alias`):
+                // bind `preCallEnv[param.name]` to pre-call value (for `requires` & `old(param)`),
+                // allocate a FRESH post-call havoc term (with fresh dynamic slice length if non-fixed!),
+                // and bind BOTH `postCallEnv[param.name]` AND the caller's target variable/field to it!
+                guard let inoutExpr = arg.expression.as(InOutExprSyntax.self) else {
                     throw .unsupported(
                         "unsupported inout argument `\(arg.trimmedDescription)` in call to `\(callee.name)`"
                     )
                 }
+                let targetKey: String
+                if let base = inoutExpr.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                    targetKey = base
+                } else if let member = inoutExpr.expression.as(MemberAccessExprSyntax.self),
+                    let base = member.base?.trimmedDescription, base == "self"
+                {
+                    targetKey = "self.\(member.declName.baseName.text)"
+                } else {
+                    throw .unsupported(
+                        "unsupported inout target `\(arg.trimmedDescription)` in call to `\(callee.name)`"
+                    )
+                }
+                let preVal = try lower(inoutExpr.expression, in: argCtx, expectedType: param.type)
+                preCallEnv[param.name] = preVal
+                let freshPost = freshHavocTerm(prefix: "\(targetKey)_inout", type: preVal.type)
+                postCallEnv[param.name] = freshPost
+                pendingInoutUpdates.append((targetKey: targetKey, freshTerm: freshPost))
+                if case .slice(_, nil) = freshPost.type, let newLen = freshPost.lengthSMT {
+                    callAssumptions.append((pathCond: ctx.pathCond, condition: "(bvsge \(newLen) (_ bv0 64))"))
+                }
             } else {
-                callEnv[param.name] = try lower(arg.expression, in: argCtx, expectedType: param.type)
+                let argVal = try lower(arg.expression, in: argCtx, expectedType: param.type)
+                preCallEnv[param.name] = argVal
+                postCallEnv[param.name] = argVal
             }
         }
-        let calleeCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)
+        let calleePreCtx = ctx.withCalleeScope(
+            env: preCallEnv,
+            oldEnv: preCallEnv,
+            enclosingType: callee.enclosingType,
+            checkTraps: false,
+            stepCall: true
+        )
         // F07: ALWAYS verify callee `requires:` preconditions regardless of caller `effects: .mayTrap`!
         for req in callee.requires {
             let reqExpr = try BitVecVCGen.parseExpression(req, context: "callee requires")
-            let cond = try lower(reqExpr, in: calleeCtx, expectedType: .bool)
+            let cond = try lower(reqExpr, in: calleePreCtx, expectedType: .bool)
             checks.append(
                 .init(
                     kind: .precondition,
@@ -431,27 +514,25 @@ extension BitVecVCGen.Builder {
         if callee.memberKind == .mutatingMethod {
             pendingMutatedSelf = true
         }
-        if callee.isPure, callee.memberKind != .mutatingMethod, let body = callee.body,
-            let pureExpr = singleReturnExpr(in: body)
+        if callee.isPure, callee.memberKind != .mutatingMethod, !callee.parameters.contains(where: \.isInout),
+            let body = callee.body, let pureExpr = singleReturnExpr(in: body)
         {
-            return try lower(pureExpr, in: calleeCtx, expectedType: calleeRet)
+            return try lower(pureExpr, in: calleePreCtx, expectedType: calleeRet)
         }
         let fresh = freshConst(prefix: "call_\(callee.name)", type: calleeRet)
-        callEnv["result"] = fresh
-        let postCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)
-        // F19: guard every callee `ensures` assumption by the exact call-site `ctx.pathCond`!
-        // Skip postcondition clauses referencing `old(...)` on mutating callees unless we bound old-state
-        // cleanly — for mutating callees where `self.*` is havoc'd, we only assume clauses that don't
-        // falsely bind post-state to pre-state.
+        postCallEnv["result"] = fresh
+        let calleePostCtx = ctx.withCalleeScope(
+            env: postCallEnv,
+            oldEnv: preCallEnv,
+            enclosingType: callee.enclosingType,
+            checkTraps: false,
+            stepCall: true
+        )
+        // F19 & G2: evaluate callee `ensures` against post-call `inout` terms & callee-scoped `old(...)`!
         for ens in callee.ensures {
-            if callee.memberKind == .mutatingMethod {
-                // On a mutating callee, `callEnv` holds pre-call `self.*` which would falsely equate
-                // post-call fields to pre-call values; drop post-state assumptions until full frame
-                // conditions are modeled (sound over-approximation: havoc self.*).
-                continue
-            }
+            if callee.memberKind == .mutatingMethod { continue }
             let ensExpr = try BitVecVCGen.parseExpression(ens, context: "callee ensures")
-            let post = try lower(ensExpr, in: postCtx, expectedType: .bool)
+            let post = try lower(ensExpr, in: calleePostCtx, expectedType: .bool)
             callAssumptions.append((pathCond: ctx.pathCond, condition: post.smt))
         }
         return fresh

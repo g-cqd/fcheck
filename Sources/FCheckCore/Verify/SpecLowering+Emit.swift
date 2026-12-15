@@ -122,8 +122,9 @@ extension SpecLowering {
     }
 
     static func lowerExprString(_ source: String, dialect: Dialect, asProp: Bool) -> String {
-        let parsed = Parser.parse(source: source)
-        guard parsed.statements.count == 1, case .expr(let expr) = parsed.statements.first?.item else { return source }
+        guard case .parsed(let parsed) = SafeSwiftParser.parse(source: source),
+            parsed.statements.count == 1, case .expr(let expr) = parsed.statements.first?.item
+        else { return source }
         return renderExpr(BitVecVCGen.foldOperators(expr), dialect: dialect, asProp: asProp)
     }
 

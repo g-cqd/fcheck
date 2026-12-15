@@ -30,7 +30,14 @@ extension BitVecVCGen.Builder {
             invExpr,
             kind: .loopInvariant,
             description: "loop invariant `\(invExpr.trimmedDescription)` holds on entry",
-            in: .init(env: state.env, pathCond: state.pathCond, checkTraps: false, depth: depth + 1),
+            in: .init(
+                env: state.env,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
+                pathCond: state.pathCond,
+                checkTraps: false,
+                depth: depth + 1
+            ),
             context: "#loopInvariant"
         )
 
@@ -53,27 +60,49 @@ extension BitVecVCGen.Builder {
             }
         }
         let modified = modifiedSet.intersection(state.env.keys).sorted()
-        let stepEnv = havoc(modified, from: state.env, suffix: "loop")
+        let stepEnv = havoc(modified, from: state.env, localShadowed: state.localShadowed, suffix: "loop")
         let stepInv = try lowerBoolCondition(
             invExpr,
-            in: .init(env: stepEnv, pathCond: "true", checkTraps: false, depth: depth + 1),
+            in: .init(
+                env: stepEnv,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
+                pathCond: "true",
+                checkTraps: false,
+                depth: depth + 1
+            ),
             context: "#loopInvariant"
         )
         let stepCond = try lowerConditions(
             whileStmt.conditions,
-            in: .init(env: stepEnv, pathCond: stepInv, checkTraps: !mayTrap, depth: depth + 1)
+            in: .init(
+                env: stepEnv,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
+                pathCond: stepInv,
+                checkTraps: !mayTrap,
+                depth: depth + 1
+            )
         )
         let loopStepGuard = BitVecVCGen.smtAnd([stepInv, stepCond])
 
         let entryRank = try lowerLoopRank(
             decreasesExpr,
-            in: .init(env: stepEnv, pathCond: loopStepGuard, checkTraps: false, depth: depth + 1),
+            in: .init(
+                env: stepEnv,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
+                pathCond: loopStepGuard,
+                checkTraps: false,
+                depth: depth + 1
+            ),
             checkNonNegative: true
         )
 
+        // G3 (`a14_loop_shadow_mirror`): preserve `state.localShadowed` inside loop body!
         let bodyExits = try execBlock(
             remainingBody,
-            states: [.init(env: stepEnv, pathCond: loopStepGuard, returned: nil)],
+            states: [.init(env: stepEnv, pathCond: loopStepGuard, returned: nil, localShadowed: state.localShadowed)],
             asReturn: false,
             depth: depth + 1
         )
@@ -82,6 +111,8 @@ extension BitVecVCGen.Builder {
             if exit.returned != nil { earlyReturns.append(exit); continue }
             let exitCtx = BitVecVCGen.LowerContext(
                 env: exit.env,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
                 pathCond: exit.pathCond,
                 checkTraps: false,
                 depth: depth + 1
@@ -117,26 +148,37 @@ extension BitVecVCGen.Builder {
             }
         }
 
-        let afterEnv = havoc(modified, from: state.env, suffix: "after")
+        let afterEnv = havoc(modified, from: state.env, localShadowed: state.localShadowed, suffix: "after")
         let afterInv = try lowerBoolCondition(
             invExpr,
-            in: .init(env: afterEnv, pathCond: state.pathCond, checkTraps: false, depth: depth + 1),
+            in: .init(
+                env: afterEnv,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
+                pathCond: state.pathCond,
+                checkTraps: false,
+                depth: depth + 1
+            ),
             context: "#loopInvariant"
         )
         let afterCond = try lowerConditions(
             whileStmt.conditions,
             in: .init(
                 env: afterEnv,
+                oldEnv: initialValues,
+                enclosingType: contract.enclosingType,
                 pathCond: BitVecVCGen.smtAnd([state.pathCond, afterInv]),
                 checkTraps: !mayTrap,
                 depth: depth + 1
             )
         )
+        // G3 (`a15_after_loop_shadow_lost`): preserve `state.localShadowed` after loop exit!
         return earlyReturns + [
             .init(
                 env: afterEnv,
                 pathCond: BitVecVCGen.smtAnd([state.pathCond, afterInv, "(not \(afterCond))"]),
-                returned: nil
+                returned: nil,
+                localShadowed: state.localShadowed
             )
         ]
     }
@@ -144,23 +186,24 @@ extension BitVecVCGen.Builder {
     private mutating func havoc(
         _ names: [String],
         from base: [String: BitVecVCGen.TypedTerm],
+        localShadowed: Set<String>,
         suffix: String
     ) -> [String: BitVecVCGen.TypedTerm] {
         var out = base
-        // Share one fresh symbol between `self.f` and its unshadowed alias `f` so they remain equal!
+        // Share one fresh symbol between `self.f` and its UNSHADOWED alias `f` so they remain equal (G3)!
         var pairFresh: [String: BitVecVCGen.TypedTerm] = [:]
         for name in names {
             guard let existing = base[name] else { continue }
             let canonical = name.hasPrefix("self.") ? String(name.dropFirst(5)) : name
             let isFieldAlias =
-                (name.hasPrefix("self.") && base[canonical] != nil)
-                || (!name.hasPrefix("self.") && base["self.\(name)"] != nil)
+                !localShadowed.contains(canonical)
+                && ((name.hasPrefix("self.") && base[canonical] != nil)
+                    || (!name.hasPrefix("self.") && base["self.\(name)"] != nil))
             if isFieldAlias, let shared = pairFresh[canonical] {
                 out[name] = shared
                 continue
             }
-            let fresh = freshConst(prefix: "\(name)_\(suffix)", type: existing.type)
-            let term = BitVecVCGen.TypedTerm(smt: fresh.smt, type: existing.type, lengthSMT: existing.lengthSMT)
+            let term = freshHavocTerm(prefix: "\(name)_\(suffix)", type: existing.type)
             out[name] = term
             if isFieldAlias { pairFresh[canonical] = term }
         }
@@ -240,10 +283,11 @@ extension BitVecVCGen.Builder {
                 if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
                     let base = member.base?.trimmedDescription ?? ""
                     let methodName = member.declName.baseName.text
+                    let argLabels = node.arguments.map { $0.label?.text ?? "_" }
                     if base == "self" {
                         if let target = catalog.lookup(
                             callee: methodName,
-                            arity: node.arguments.count,
+                            labels: argLabels,
                             enclosingType: enclosingType
                         ) {
                             if target.memberKind == .mutatingMethod { havocStructFields(prefix: "self") }
@@ -254,9 +298,10 @@ extension BitVecVCGen.Builder {
                         havocStructFields(prefix: base)
                     }
                 } else if let ref = node.calledExpression.as(DeclReferenceExprSyntax.self) {
+                    let argLabels = node.arguments.map { $0.label?.text ?? "_" }
                     if let target = catalog.lookup(
                         callee: ref.baseName.text,
-                        arity: node.arguments.count,
+                        labels: argLabels,
                         enclosingType: enclosingType
                     ), target.memberKind == .mutatingMethod {
                         havocStructFields(prefix: "self")

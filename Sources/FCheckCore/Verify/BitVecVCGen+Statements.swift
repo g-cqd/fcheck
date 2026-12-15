@@ -49,12 +49,18 @@ extension BitVecVCGen.Builder {
             if depth > 0 && !declaredInBlock.isEmpty {
                 for idx in current.indices {
                     for localName in declaredInBlock {
-                        if let prev = entryState.env[localName] {
+                        let wasShadowed = entryState.localShadowed.contains(localName)
+                        if !wasShadowed, let currentField = current[idx].env["self.\(localName)"] {
+                            // G3 (`a11_stale_unqualified_after_block`): if outer `localName` was an
+                            // unshadowed `self` field, restore it to the CURRENT post-block `self.<f>`,
+                            // NEVER the stale pre-block value!
+                            current[idx].env[localName] = currentField
+                        } else if let prev = entryState.env[localName] {
                             current[idx].env[localName] = prev
                         } else {
                             current[idx].env.removeValue(forKey: localName)
                         }
-                        if entryState.localShadowed.contains(localName) {
+                        if wasShadowed {
                             current[idx].localShadowed.insert(localName)
                         } else {
                             current[idx].localShadowed.remove(localName)
@@ -87,18 +93,22 @@ extension BitVecVCGen.Builder {
             }
             pendingMutatedSelf = false
         }
-        if !pendingMutatedInouts.isEmpty {
-            for name in pendingMutatedInouts.sorted() {
-                if let existing = state.env[name] {
-                    let fresh = freshConst(prefix: "\(name)_inout", type: existing.type)
-                    state.env[name] = BitVecVCGen.TypedTerm(
-                        smt: fresh.smt,
-                        type: existing.type,
-                        lengthSMT: existing.lengthSMT
-                    )
+        if !pendingInoutUpdates.isEmpty {
+            for update in pendingInoutUpdates {
+                let name = update.targetKey
+                let fresh = update.freshTerm
+                state.env[name] = fresh
+                // G3 (`a17_inout_field_alias`): mirror `&x` <-> `self.x` when `x` is an unshadowed field!
+                if name.hasPrefix("self.") {
+                    let short = String(name.dropFirst(5))
+                    if !state.localShadowed.contains(short) && state.env[short] != nil {
+                        state.env[short] = fresh
+                    }
+                } else if !state.localShadowed.contains(name) && state.env["self.\(name)"] != nil {
+                    state.env["self.\(name)"] = fresh
                 }
             }
-            pendingMutatedInouts.removeAll()
+            pendingInoutUpdates.removeAll(keepingCapacity: true)
         }
     }
 
@@ -110,6 +120,8 @@ extension BitVecVCGen.Builder {
     ) -> BitVecVCGen.LowerContext {
         .init(
             env: state.env,
+            oldEnv: initialValues,
+            enclosingType: contract.enclosingType,
             pathCond: state.pathCond,
             checkTraps: checkTraps ?? !mayTrap,
             depth: depth,
@@ -135,7 +147,20 @@ extension BitVecVCGen.Builder {
                 else {
                     throw .unsupported("unsupported variable binding `\(binding.trimmedDescription)`")
                 }
-                let hintType = binding.typeAnnotation.flatMap { SpecType.parse($0.type.trimmedDescription) }
+                // G1 (`b5_local_alias_type`): fail closed on unknown or shadowed local type annotations!
+                let hintType: SpecType?
+                if let typeAnn = binding.typeAnnotation {
+                    let spelling = trimSpaces(typeAnn.type.trimmedDescription)
+                    if catalog.isBuiltinShadowed(spelling, in: contract.enclosingType) {
+                        throw .unsupported("local type `\(spelling)` is shadowed by a user declaration in corpus")
+                    }
+                    guard let parsed = SpecType.parse(spelling, knownStructs: Set(catalog.structs.keys)) else {
+                        throw .unsupported("unsupported local type annotation `\(spelling)` in `\(functionName)`")
+                    }
+                    hintType = parsed
+                } else {
+                    hintType = nil
+                }
                 let val = try lower(
                     BitVecVCGen.foldOperators(initializer.value),
                     in: ctx(for: updated, depth: depth + 1, allowSideEffectingCall: true),
@@ -213,8 +238,8 @@ extension BitVecVCGen.Builder {
     ) throws(VCGenError) -> BitVecVCGen.ExecState? {
         let callee = call.calledExpression.trimmedDescription
         guard callee == "precondition" || callee == "assert" else { return nil }
-        // F20: if a user function in the corpus shadows `precondition` or `assert`, fail closed!
-        if catalog.shadowedBuiltins.contains(callee) {
+        // F20 & G1 (`a8_member_precondition_shadow`): check global AND enclosing-scope shadowing!
+        if catalog.isBuiltinShadowed(callee, in: contract.enclosingType) {
             throw .unsupported("`\(callee)` is shadowed by a user declaration in corpus")
         }
         guard let first = call.arguments.first?.expression else { throw .unsupported("`\(callee)` missing condition") }
@@ -422,6 +447,11 @@ extension BitVecVCGen.Builder {
         let targetKey: String
         let mirrorKey: String?
         if let ident = lhs.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            // G3 (`b7_self_assign`): assigning to `self` directly (`self = o`) mutates all `self.*` fields;
+            // fail closed unless handled explicitly so fields are never left stale!
+            if ident == "self" {
+                throw .unsupported("direct assignment to `self` is unsupported in `\(functionName)`")
+            }
             targetKey = ident
             // F06: only mirror unqualified writes to `self.<ident>` when `<ident>` is NOT a local variable!
             let isField =
@@ -474,8 +504,12 @@ extension BitVecVCGen.Builder {
         guard let existing = updated.env[targetKey] else {
             throw .unsupported("compound assignment to unknown variable `\(targetKey)` in `\(functionName)`")
         }
+        let baseOp = String(op.dropLast())
+        if catalog.isBuiltinShadowed(baseOp, in: contract.enclosingType) {
+            throw .unsupported("operator `\(baseOp)` is shadowed by a user declaration in corpus")
+        }
         let nextVal = try applyBinary(
-            op: String(op.dropLast()),
+            op: baseOp,
             lhs: existing,
             rhs: rhsVal,
             pathCond: updated.pathCond,
