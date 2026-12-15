@@ -600,8 +600,7 @@ public enum BitVecVCGen {
     }
 
     static func foldOperators(_ expr: ExprSyntax) -> ExprSyntax {
-        guard expr.is(SequenceExprSyntax.self) else { return expr }
-        return (try? OperatorTable.standardOperators.foldAll(expr).as(ExprSyntax.self)) ?? expr
+        (try? OperatorTable.standardOperators.foldAll(expr).as(ExprSyntax.self)) ?? expr
     }
 
     static func smtIdent(_ name: String) -> String {
