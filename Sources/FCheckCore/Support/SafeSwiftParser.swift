@@ -202,6 +202,14 @@ public enum SafeSwiftParser {
         }
         let tree =
             depths.total > inlineStackSafeDepth ? parseOnLargeStack(source: source) : Parser.parse(source: source)
+        // Report #13: reject parser truncation when swift-syntax hits its internal nesting cap
+        // (25 in debug builds, 256 in release) so `@Spec` declarations after deep nests are never skipped!
+        if depths.total > 20 && tree.hasError {
+            return .nestingLimitExceeded(
+                reason:
+                    "parser truncated deeply nested syntax (depth \(depths.total)); split expression to keep verification sound"
+            )
+        }
         return .parsed(tree)
     }
 

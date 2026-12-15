@@ -362,10 +362,25 @@ import Testing
             func deep(_ x: Int64) -> Int64 { return \(String(repeating: "(", count: 70))x\(String(repeating: ")", count: 70)) }
             """,
         ] {
-            let scan = SpecScan(path: "Bad.swift", source: Parser.parse(source: snippet))
-            let contract = try #require(scan.contracts.first)
-            #expect(throws: VCGenError.self) {
-                _ = try BitVecVCGen.generate(for: contract)
+            switch SafeSwiftParser.parse(source: snippet) {
+            case .nestingLimitExceeded:
+                // Debug swift-syntax caps maximumNestingLevel at 25 -> SafeSwiftParser fails closed cleanly!
+                continue
+            case .parsed(let parsed):
+                let scan = SafeSwiftParser.runOnLargeStack { SpecScan(path: "Bad.swift", source: parsed) }
+                guard let contract = scan.contracts.first else {
+                    Issue.record("expected contract in snippet")
+                    continue
+                }
+                if contract.name == "deep" {
+                    // Release swift-syntax parses 70 parens -> iterative paren unwrapping verifies cleanly!
+                    let unit = try BitVecVCGen.generate(for: contract)
+                    #expect(!unit.obligations.isEmpty)
+                } else {
+                    #expect(throws: VCGenError.self) {
+                        _ = try BitVecVCGen.generate(for: contract)
+                    }
+                }
             }
         }
     }
