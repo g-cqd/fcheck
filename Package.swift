@@ -33,11 +33,11 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
-            from: "1.1.7"
+            from: "1.1.8"
         ),
         .package(
             url: "https://github.com/g-cqd/Contracts.git",
-            from: "0.2.3"
+            from: "0.2.4"
         ),
     ],
     targets: [

@@ -68,11 +68,14 @@ public enum SafeSwiftParser {
         var stringHashes = 0
         var isMultilineString = false
         var atLineStart = true
+        var lastNonSpaceByte: UInt8 = 0
 
         while i < n {
             let b = bytes[i]
             if inLineComment {
-                if b == 0x0A { inLineComment = false; atLineStart = true }
+                if b == 0x0A {
+                    inLineComment = false; atLineStart = true; angleDepth = 0
+                }
                 i += 1
                 continue
             }
@@ -82,7 +85,7 @@ public enum SafeSwiftParser {
                 } else if b == 0x2A, i + 1 < n, bytes[i + 1] == 0x2F {
                     blockCommentDepth -= 1; i += 2
                 } else {
-                    if b == 0x0A { atLineStart = true }
+                    if b == 0x0A { atLineStart = true; angleDepth = 0 }
                     i += 1
                 }
                 continue
@@ -97,6 +100,7 @@ public enum SafeSwiftParser {
                         parenDepth += 1; totalDepth += 1
                         if parenDepth > maxParen { maxParen = parenDepth }
                         if totalDepth > maxTotal { maxTotal = totalDepth }
+                        lastNonSpaceByte = 0x28
                         i += 2 + h
                         continue
                     }
@@ -112,6 +116,7 @@ public enum SafeSwiftParser {
                         while h < stringHashes, i + quoteLen + h < n, bytes[i + quoteLen + h] == 0x23 { h += 1 }
                         if h == stringHashes {
                             inString = false
+                            lastNonSpaceByte = 0x22
                             i += quoteLen + h
                             continue
                         }
@@ -123,6 +128,7 @@ public enum SafeSwiftParser {
 
             if b == 0x0A {
                 atLineStart = true
+                angleDepth = 0
                 i += 1
                 continue
             }
@@ -169,12 +175,14 @@ public enum SafeSwiftParser {
             if b == 0x2D, i + 1 < n, bytes[i + 1] == 0x3E {  // ->
                 curChain += 1
                 if curChain > maxChain { maxChain = curChain }
+                lastNonSpaceByte = 0x3E
                 i += 2
                 continue
             }
             if b == 0x2E || b == 0x3F {  // . or ?
                 curChain += 1
                 if curChain > maxChain { maxChain = curChain }
+                lastNonSpaceByte = b
                 i += 1
                 continue
             }
@@ -183,15 +191,22 @@ public enum SafeSwiftParser {
             {
                 curChain += 1
                 if curChain > maxChain { maxChain = curChain }
+                lastNonSpaceByte = 0x65
                 i += 3
                 continue
             }
-            if b == 0x3B {  // ; resets expression chain count (NOT `}`, because `else if { ... } else if` spans `}`!)
+            if b == 0x3B {  // ; resets expression chain & angle depth
                 curChain = 0
+                angleDepth = 0
             }
 
             switch b {
             case 0x28:  // (
+                // Report #17 §1 (`min-callcall.swift`): count postfix `)(` and `](` chains!
+                if lastNonSpaceByte == 0x29 || lastNonSpaceByte == 0x5D {
+                    curChain += 1
+                    if curChain > maxChain { maxChain = curChain }
+                }
                 parenDepth += 1; totalDepth += 1
                 if parenDepth > maxParen { maxParen = parenDepth }
                 if totalDepth > maxTotal { maxTotal = totalDepth }
@@ -203,6 +218,11 @@ public enum SafeSwiftParser {
                     inString = true
                 }
             case 0x5B:  // [
+                // Report #17 §1 (`min-subscriptchain.swift`): count postfix `][` and `)[` chains!
+                if lastNonSpaceByte == 0x5D || lastNonSpaceByte == 0x29 {
+                    curChain += 1
+                    if curChain > maxChain { maxChain = curChain }
+                }
                 bracketDepth += 1; totalDepth += 1
                 if bracketDepth > maxBracket { maxBracket = bracketDepth }
                 if totalDepth > maxTotal { maxTotal = totalDepth }
@@ -210,18 +230,31 @@ public enum SafeSwiftParser {
                 if bracketDepth > 0 { bracketDepth -= 1 }
                 if totalDepth > 0 { totalDepth -= 1 }
             case 0x7B:  // {
+                angleDepth = 0
                 totalDepth += 1
                 if totalDepth > maxTotal { maxTotal = totalDepth }
             case 0x7D:  // }
+                angleDepth = 0
                 if totalDepth > 0 { totalDepth -= 1 }
             case 0x3C:  // <
-                angleDepth += 1
-                if angleDepth > maxAngle { maxAngle = angleDepth }
+                // Report #17 §2: ONLY count generic angle-bracket `<` (immediately preceded by an
+                // identifier / `]` / `)` with NO whitespace and NOT followed by `=`, `<`, or space),
+                // so `a < b`, `a <= b`, `0..<n`, and `a << 1` NEVER cause false rejections!
+                let prevIsTypeEnd = i > 0 && (isIdentByte(bytes[i - 1]) || bytes[i - 1] == 0x5D || bytes[i - 1] == 0x29)
+                let nextByte = (i + 1 < n) ? bytes[i + 1] : 0
+                let nextIsGenericStart =
+                    nextByte != 0 && nextByte != 0x3D && nextByte != 0x3C && nextByte != 0x20
+                    && nextByte != 0x09 && nextByte != 0x0A && nextByte != 0x0D
+                if prevIsTypeEnd && nextIsGenericStart {
+                    angleDepth += 1
+                    if angleDepth > maxAngle { maxAngle = angleDepth }
+                }
             case 0x3E:  // >
                 if angleDepth > 0 { angleDepth -= 1 }
             default:
                 break
             }
+            lastNonSpaceByte = b
             i += 1
         }
         return DepthMetrics(
