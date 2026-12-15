@@ -63,27 +63,23 @@ public struct SpecScan: Sendable {
     }
 
     private final class Collector: SyntaxVisitor {
-        static let trackedBuiltinNames: Set<String> = [
-            "min", "max", "precondition", "assert", "implies", "old",
-            "Bool", "Int", "Int64", "Int32", "Int16", "Int8", "UInt", "UInt64", "UInt32", "UInt16", "UInt8", "Void",
-            "Array", "Span", "MutableSpan", "InlineArray",
-            "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "&<<", "&>>",
-            "==", "!=", "<", "<=", ">", ">=", "&&", "||", "!", "~",
-        ]
-        static let trackedOperators: Set<String> = [
-            "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "&<<", "&>>",
-            "==", "!=", "<", "<=", ">", ">=", "&&", "||", "!", "~",
-        ]
-        static let trackedScalarTypes: Set<String> = [
-            "Bool", "Int", "Int64", "Int32", "Int16", "Int8",
-            "UInt", "UInt64", "UInt32", "UInt16", "UInt8",
-        ]
-        static let compilerAttributes: Set<String> = [
-            "usableFromInline", "inlinable", "inline", "available", "discardableResult",
-            "MainActor", "Sendable", "unchecked", "preconcurrency", "objc", "nonobjc",
-            "convention", "escaping", "autoclosure", "Spec", "Invariant", "Pure", "Proof",
-            "frozen", "warn_unqualified_access", "backDeployed", "spi", "testable",
-        ]
+        private static func wordSet(_ words: String) -> Set<String> {
+            Set(words.split(separator: " ").map(String.init))
+        }
+
+        static let trackedOperators: Set<String> = wordSet(
+            "+ - * / % &+ &- &* & | ^ << >> &<< &>> == != < <= > >= && || ! ~"
+        )
+        static let trackedScalarTypes: Set<String> = wordSet(
+            "Bool Int Int64 Int32 Int16 Int8 UInt UInt64 UInt32 UInt16 UInt8"
+        )
+        static let trackedBuiltinNames: Set<String> =
+            trackedOperators
+            .union(trackedScalarTypes)
+            .union(wordSet("min max precondition assert implies old Void Array Span MutableSpan InlineArray"))
+        static let compilerAttributes: Set<String> = wordSet(
+            "usableFromInline inlinable inline available discardableResult MainActor Sendable unchecked preconcurrency objc nonobjc convention escaping autoclosure Spec Invariant Pure Proof frozen warn_unqualified_access backDeployed spi testable"
+        )
 
         let path: String
         let converter: SourceLocationConverter

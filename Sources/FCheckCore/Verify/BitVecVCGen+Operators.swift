@@ -128,40 +128,56 @@ extension BitVecVCGen.Builder {
                     guardCond =
                         "(and \(guardCond) (not (and (= \(lhs) \(Self.signedMinBitVec(bits: bits))) (= \(rhs) (bvneg (_ bv1 \(bits)))))))"
                 }
-                checks.append(
-                    .init(
-                        kind: .trapFreedom,
-                        description: "checked `\(op)` has non-zero divisor and no MIN / -1 overflow",
-                        pathCond: pathCond,
-                        condition: guardCond
-                    )
+                addTrapCheck(
+                    "checked `\(op)` has non-zero divisor and no MIN / -1 overflow",
+                    pathCond: pathCond,
+                    condition: guardCond
                 )
             }
-            let smtOp = op == "/" ? (signed ? "bvsdiv" : "bvudiv") : (signed ? "bvsrem" : "bvurem")
+            let smtOp = Self.divRemSMTOp(isDiv: op == "/", signed: signed)
             return .init(smt: "(\(smtOp) \(lhs) \(rhs))", type: type)
-        case "<<", ">>":
-            if checkTraps {
+        case "<<", ">>", "&<<", "&>>":
+            let masking = op.hasPrefix("&")
+            if !masking && checkTraps {
                 let inRange =
                     signed
                     ? "(and (bvsge \(rhs) (_ bv0 \(bits))) (bvslt \(rhs) (_ bv\(bits) \(bits))))"
                     : "(bvult \(rhs) (_ bv\(bits) \(bits)))"
-                checks.append(
-                    .init(
-                        kind: .trapFreedom,
-                        description: "shift amount is within 0..<\(bits)",
-                        pathCond: pathCond,
-                        condition: inRange
-                    )
-                )
+                addTrapCheck("shift amount is within 0..<\(bits)", pathCond: pathCond, condition: inRange)
             }
-            let shiftOp = op == "<<" ? "bvshl" : (signed ? "bvashr" : "bvlshr")
-            return .init(smt: "(\(shiftOp) \(lhs) \(rhs))", type: type)
-        case "&<<", "&>>":
-            let shiftOp = op == "&<<" ? "bvshl" : (signed ? "bvashr" : "bvlshr")
-            return .init(smt: "(\(shiftOp) \(lhs) (bvand \(rhs) (_ bv\(bits - 1) \(bits))))", type: type)
+            let shiftOp = Self.shiftSMTOp(isLeft: op.hasSuffix("<<"), signed: signed)
+            let amount = masking ? "(bvand \(rhs) (_ bv\(bits - 1) \(bits)))" : rhs
+            return .init(smt: "(\(shiftOp) \(lhs) \(amount))", type: type)
         default:
             throw .unsupported("unsupported binary operator `\(op)`")
         }
+    }
+
+    private mutating func addTrapCheck(_ description: String, pathCond: String, condition: String) {
+        checks.append(.init(kind: .trapFreedom, description: description, pathCond: pathCond, condition: condition))
+    }
+
+    static func minMaxCompareOp(isMin: Bool, signed: Bool) -> String {
+        switch (isMin, signed) {
+        case (true, true): "bvslt"
+        case (true, false): "bvult"
+        case (false, true): "bvsgt"
+        case (false, false): "bvugt"
+        }
+    }
+
+    static func divRemSMTOp(isDiv: Bool, signed: Bool) -> String {
+        switch (isDiv, signed) {
+        case (true, true): "bvsdiv"
+        case (true, false): "bvudiv"
+        case (false, true): "bvsrem"
+        case (false, false): "bvurem"
+        }
+    }
+
+    static func shiftSMTOp(isLeft: Bool, signed: Bool) -> String {
+        if isLeft { return "bvshl" }
+        return signed ? "bvashr" : "bvlshr"
     }
 
     func lowerIntLiteral(_ raw: String, type: SpecType) throws(VCGenError) -> BitVecVCGen.TypedTerm {

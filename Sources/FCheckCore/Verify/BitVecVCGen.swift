@@ -126,23 +126,13 @@ public enum BitVecVCGen {
             )
         )
 
-        for (idx, check) in builder.checks.enumerated() {
-            obligations.append(
-                ProofObligation(
-                    id: "\(contract.name)_\(check.kind.rawValue)_\(idx + 1)",
-                    kind: check.kind,
-                    description: check.description,
-                    smt2: renderSingleQuery(
-                        logic: logic,
-                        headerComment: "\(check.kind.rawValue): \(check.description)",
-                        decls: builder.extraDecls,
-                        assertions: ["(assert (and \(check.pathCond) (not \(check.condition))))"],
-                        getModel: true
-                    ),
-                    expected: "unsat"
-                )
-            )
-        }
+        appendCheckObligations(
+            builder.checks[...],
+            contractName: contract.name,
+            logic: logic,
+            decls: builder.extraDecls,
+            into: &obligations
+        )
 
         let existingChecksCount = builder.checks.count
         if let structSpec = enclosingStruct,
@@ -177,24 +167,13 @@ public enum BitVecVCGen {
         )
         // Emit any trap-freedom checks triggered while lowering postconditions/invariants (c24_ensures_overflow).
         if builder.checks.count > existingChecksCount {
-            for idx in existingChecksCount..<builder.checks.count {
-                let check = builder.checks[idx]
-                obligations.append(
-                    ProofObligation(
-                        id: "\(contract.name)_\(check.kind.rawValue)_\(idx + 1)",
-                        kind: check.kind,
-                        description: check.description,
-                        smt2: renderSingleQuery(
-                            logic: logic,
-                            headerComment: "\(check.kind.rawValue): \(check.description)",
-                            decls: builder.extraDecls,
-                            assertions: ["(assert (and \(check.pathCond) (not \(check.condition))))"],
-                            getModel: true
-                        ),
-                        expected: "unsat"
-                    )
-                )
-            }
+            appendCheckObligations(
+                builder.checks[existingChecksCount...],
+                contractName: contract.name,
+                logic: logic,
+                decls: builder.extraDecls,
+                into: &obligations
+            )
         }
 
         return GeneratedUnit(
@@ -208,6 +187,46 @@ public enum BitVecVCGen {
                 obligations: obligations
             )
         )
+    }
+
+    private static func appendCheckObligations(
+        _ checks: ArraySlice<PendingCheck>,
+        contractName: String,
+        logic: String,
+        decls: [String],
+        into obligations: inout [ProofObligation]
+    ) {
+        for idx in checks.indices {
+            let check = checks[idx]
+            obligations.append(
+                ProofObligation(
+                    id: "\(contractName)_\(check.kind.rawValue)_\(idx + 1)",
+                    kind: check.kind,
+                    description: check.description,
+                    smt2: renderSingleQuery(
+                        logic: logic,
+                        headerComment: "\(check.kind.rawValue): \(check.description)",
+                        decls: decls,
+                        assertions: ["(assert (and \(check.pathCond) (not \(check.condition))))"],
+                        getModel: true
+                    ),
+                    expected: "unsat"
+                )
+            )
+        }
+    }
+
+    static func bindSelfFields(
+        of structSpec: StructSpec,
+        from source: [String: TypedTerm],
+        into target: inout [String: TypedTerm]
+    ) {
+        for field in structSpec.fields {
+            if let term = source["self.\(field.name)"] {
+                target[field.name] = term
+                target["self.\(field.name)"] = term
+            }
+        }
     }
 
     private static func appendClauseObligations(
@@ -227,27 +246,12 @@ public enum BitVecVCGen {
             let expr = try parseExpression(clause, context: label)
             var violations: [String] = []
             for state in states {
-                var postEnv: [String: TypedTerm]
-                if useStructFieldsOnly, let structSpec = enclosingStruct {
-                    // F06: evaluate struct @Invariant against `self.<field>` ONLY (never shadowed by locals!)
-                    postEnv = [:]
-                    for field in structSpec.fields {
-                        if let term = state.env["self.\(field.name)"] {
-                            postEnv[field.name] = term
-                            postEnv["self.\(field.name)"] = term
-                        }
-                    }
-                } else {
+                var postEnv: [String: TypedTerm] = [:]
+                if let structSpec = enclosingStruct {
+                    bindSelfFields(of: structSpec, from: state.env, into: &postEnv)
+                }
+                if !useStructFieldsOnly {
                     // F06: evaluate postconditions in parameter + `self.<field>` + `result` scope only!
-                    postEnv = [:]
-                    if let structSpec = enclosingStruct {
-                        for field in structSpec.fields {
-                            if let term = state.env["self.\(field.name)"] {
-                                postEnv[field.name] = term
-                                postEnv["self.\(field.name)"] = term
-                            }
-                        }
-                    }
                     for param in builder.contract.parameters {
                         if let term = state.env[param.name] {
                             postEnv[param.name] = term
@@ -308,14 +312,23 @@ public enum BitVecVCGen {
         var checkTraps: Bool
         var depth: Int = 0
         var callDepth: Int = 0
+        /// True ONLY at the top level of a statement / assignment RHS / return expr (RT-FV5).
+        /// Nested compound expressions set this to `false` so side-effecting mutating/`inout`
+        /// calls cannot coexist with stale sibling reads of mutated state.
+        var allowSideEffectingCall: Bool = false
 
-        func nested(pathCond: String? = nil, checkTraps: Bool? = nil) -> LowerContext {
+        func nested(
+            pathCond: String? = nil,
+            checkTraps: Bool? = nil,
+            allowSideEffectingCall: Bool = false
+        ) -> LowerContext {
             LowerContext(
                 env: env,
                 pathCond: pathCond ?? self.pathCond,
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
-                callDepth: callDepth
+                callDepth: callDepth,
+                allowSideEffectingCall: allowSideEffectingCall
             )
         }
 
@@ -325,7 +338,8 @@ public enum BitVecVCGen {
                 pathCond: pathCond,
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
-                callDepth: stepCall ? callDepth + 1 : callDepth
+                callDepth: stepCall ? callDepth + 1 : callDepth,
+                allowSideEffectingCall: false
             )
         }
     }
@@ -374,6 +388,18 @@ public enum BitVecVCGen {
             self.returnType = returnType
             self.mayTrap = contract.mayTrap
             self.catalog = catalog
+        }
+
+        mutating func lowerAndCheckCondition(
+            _ expr: ExprSyntax,
+            kind: ProofObligation.Kind,
+            description: String,
+            in ctx: LowerContext,
+            context: String
+        ) throws(VCGenError) -> String {
+            let cond = try lowerBoolCondition(expr, in: ctx, context: context)
+            checks.append(.init(kind: kind, description: description, pathCond: ctx.pathCond, condition: cond))
+            return cond
         }
 
         mutating func freshConst(prefix: String, type: SpecType) -> TypedTerm {

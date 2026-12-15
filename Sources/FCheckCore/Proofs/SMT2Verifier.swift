@@ -59,6 +59,7 @@ public enum SMT2Verdict {
         output: String,
         exitStatus: Int32,
         header: SMT2SpecHeader,
+        source: String? = nil,
         requireNonVacuity: Bool = false
     ) -> Outcome {
         guard exitStatus == 0 else {
@@ -89,11 +90,16 @@ public enum SMT2Verdict {
                         "expected verdicts [\(header.expected.joined(separator: ", "))], got [\(answers.joined(separator: ", "))]"
                 )
             }
-            if requireNonVacuity && !header.hasNonVacuityWitness {
-                return .failed(
-                    reason:
-                        "missing non-vacuity `sat` witness in `; expect:` (add a reachable `sat` query to prove premises are satisfiable)"
-                )
+            if requireNonVacuity {
+                if !header.hasNonVacuityWitness {
+                    return .failed(
+                        reason:
+                            "missing non-vacuity `sat` witness in `; expect:` (add a reachable `sat` query to prove premises are satisfiable)"
+                    )
+                }
+                if let source, let vacuityIssue = checkStructuralNonVacuity(source: source, expected: header.expected) {
+                    return .failed(reason: vacuityIssue)
+                }
             }
             return .passed(answers: answers, nonVacuous: header.hasNonVacuityWitness)
         }
@@ -110,6 +116,112 @@ public enum SMT2Verdict {
             )
         }
         return .passed(answers: answers, nonVacuous: false)
+    }
+
+    /// Structural non-vacuity check (RT-FP1): ensures every `sat` witness has at least one active
+    /// `(assert ...)` in scope AND no `unsat` query relies on a trivial `(assert false)` or an
+    /// assertion set completely disjoint from the `sat` witness.
+    static func checkStructuralNonVacuity(source: String, expected: [String]) -> String? {
+        let queries = collectScopedAssertions(in: source)
+        guard queries.count == expected.count else { return nil }
+        var satAssertions: [String] = []
+        for (idx, exp) in expected.enumerated() where exp == "sat" {
+            let asserts = queries[idx]
+            if asserts.isEmpty {
+                return "non-vacuity `sat` query #\(idx + 1) has zero active `(assert ...)` statements in scope"
+            }
+            satAssertions.append(contentsOf: asserts)
+        }
+        for (idx, exp) in expected.enumerated() where exp == "unsat" {
+            let asserts = queries[idx]
+            for a in asserts {
+                let norm = normalizeSpaces(a)
+                if norm == "(assert false)" || norm == "(assert (not true))" {
+                    return "unsat query #\(idx + 1) contains trivial contradictory assertion `\(norm)`"
+                }
+            }
+            // If all `sat` witness assertions are non-trivial (`!= "(assert true)"`), require every
+            // `unsat` query to reference at least one premise expression from the `sat` witness.
+            let nonTrivialPremises = satAssertions.map(extractAssertBody).filter { !$0.isEmpty && $0 != "true" }
+            if !nonTrivialPremises.isEmpty {
+                let joinedUnsat = asserts.map(normalizeSpaces).joined(separator: " ")
+                let sharesPremise = nonTrivialPremises.contains { joinedUnsat.contains($0) }
+                if !sharesPremise {
+                    return "unsat query #\(idx + 1) does not share any premise with the non-vacuity `sat` witness"
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func collectScopedAssertions(in source: String) -> [[String]] {
+        let forms = splitTopLevelSExprs(source)
+        var stack: [[String]] = [[]]
+        var out: [[String]] = []
+        for form in forms {
+            let norm = normalizeSpaces(form)
+            if norm == "(push)" || norm.hasPrefix("(push ") {
+                let n = Int(String(norm.dropFirst(6).dropLast()).trimmingHorizontal()) ?? 1
+                for _ in 0..<max(1, n) { stack.append([]) }
+            } else if norm == "(pop)" || norm.hasPrefix("(pop ") {
+                let n = Int(String(norm.dropFirst(5).dropLast()).trimmingHorizontal()) ?? 1
+                for _ in 0..<min(n, stack.count - 1) { stack.removeLast() }
+            } else if norm.hasPrefix("(assert ") || norm.hasPrefix("(assert(") {
+                stack[stack.count - 1].append(norm)
+            } else if norm == "(check-sat)" {
+                out.append(stack.flatMap { $0 })
+            }
+        }
+        return out
+    }
+
+    private static func splitTopLevelSExprs(_ source: String) -> [String] {
+        var forms: [String] = []
+        var cur = ""
+        var depth = 0
+        var inComment = false
+        var inString = false
+        var inQuoted = false
+        for ch in source {
+            if inComment {
+                if ch == "\n" { inComment = false }
+                continue
+            }
+            if !inString && !inQuoted && ch == ";" {
+                inComment = true
+                continue
+            }
+            if !inQuoted && ch == "\"" { inString.toggle() }
+            if !inString && ch == "|" { inQuoted.toggle() }
+            if !inString && !inQuoted {
+                if ch == "(" {
+                    if depth == 0 { cur = "" }
+                    depth += 1
+                    cur.append(ch)
+                } else if ch == ")" {
+                    if depth > 0 {
+                        cur.append(ch)
+                        depth -= 1
+                        if depth == 0 { forms.append(cur) }
+                    }
+                } else if depth > 0 {
+                    cur.append(ch)
+                }
+            } else if depth > 0 {
+                cur.append(ch)
+            }
+        }
+        return forms
+    }
+
+    private static func normalizeSpaces(_ s: String) -> String {
+        s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func extractAssertBody(_ assertForm: String) -> String {
+        let norm = normalizeSpaces(assertForm)
+        guard norm.hasPrefix("(assert ") && norm.hasSuffix(")") else { return "" }
+        return String(norm.dropFirst(8).dropLast()).trimmingHorizontal()
     }
 }
 

@@ -35,18 +35,22 @@ public enum RocqNames {
                     priorAxioms.append(axTag)
                 } else if header.isProofBearing {
                     axioms.append(contentsOf: priorAxioms)
-                    // Scan forward until `Qed`, `Defined`, or `Admitted`.
+                    // Scan forward until `Qed`, `Defined`, or `Admitted` (and catch inline `admit` / `give_up`, RT-FP2).
                     var cursor = index + 1
                     while cursor < sentences.count {
-                        let word = firstWord(of: sentences[cursor])
+                        let bodySentence = sentences[cursor]
+                        let word = firstWord(of: bodySentence)
                         if word == "Admitted" {
                             axioms.append("Admitted")
                             break
                         }
+                        if containsAdmitTactic(bodySentence) {
+                            axioms.append("Admitted:tactic")
+                        }
                         if word == "Qed" || word == "Defined" || word == "Save" {
                             break
                         }
-                        if parseDeclarationHeader(sentences[cursor]) != nil {
+                        if parseDeclarationHeader(bodySentence) != nil {
                             break
                         }
                         cursor += 1
@@ -69,12 +73,37 @@ public enum RocqNames {
         let isProofBearing: Bool
     }
 
+    private static func stripLeadingAttributes(_ sentence: String) -> String {
+        var s = sentence.drop(while: \.isWhitespace)
+        while s.hasPrefix("#[") {
+            s = s.dropFirst(2)
+            var depth = 1
+            while let ch = s.first, depth > 0 {
+                s = s.dropFirst()
+                if ch == "[" { depth += 1 } else if ch == "]" { depth -= 1 }
+            }
+            s = s.drop(while: \.isWhitespace)
+        }
+        return String(s)
+    }
+
+    private static func containsAdmitTactic(_ sentence: String) -> Bool {
+        let tokens = sentence.split { !($0.isLetter || $0.isNumber || $0 == "_") }.map(String.init)
+        return tokens.contains("admit") || tokens.contains("give_up")
+    }
+
     private static func parseDeclarationHeader(_ sentence: String) -> Header? {
-        let words = sentence.split(whereSeparator: \.isWhitespace).map(String.init)
+        let cleaned = stripLeadingAttributes(sentence)
+        let words = cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
         guard words.count >= 2 else { return nil }
-        // Optional `Local` / `Global` / `Program` prefix.
+        // Optional `Local` / `Global` / `Program` / `Polymorphic` / `Monomorphic` / `Cumulative` / `Private` prefix.
         var offset = 0
-        while offset < words.count && ["Local", "Global", "Program", "Polymorphic"].contains(words[offset]) {
+        let modifiers = Set(
+            "Local Global Program Polymorphic Monomorphic Cumulative NonCumulative Private".split(separator: " ").map(
+                String.init
+            )
+        )
+        while offset < words.count && modifiers.contains(words[offset]) {
             offset += 1
         }
         guard offset + 1 < words.count else { return nil }

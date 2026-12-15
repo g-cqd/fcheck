@@ -1,0 +1,38 @@
+name: Soundness Oracle (O5 Verify Differential)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "45 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-oracle-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  o5-verify-oracle:
+    name: O5 Soundness Suite & Self-Proofs
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4.1-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Run VerifySoundnessTests & VerifyTests
+        run: |
+          swift test -c release --enable-testable-imports --filter "VerifySoundnessTests|VerifyTests"
+
+      - name: Build release fcheck and verify self-proofs
+        run: |
+          swift build -c release --product fcheck
+          FCHECK="$(swift build -c release --show-bin-path)/fcheck"
+          "$FCHECK" verify Sources

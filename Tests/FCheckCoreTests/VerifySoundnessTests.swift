@@ -291,4 +291,135 @@ struct VerifySoundnessTests {
         let thm = facts.declarations["Thm.zero_eq_one"]
         #expect(thm?.axioms?.contains("Axiom:Thm.cheat") == true)
     }
+
+    @Test(
+        "RT-FV1..5 & RT-FP1..2: mutual recursion, localShadowed block exit, loop mutating/inout havoc, same-expr side effects, structural SMT non-vacuity, Rocq #[local] Axiom"
+    )
+    func redTeamReport7VerifyAndProofsRegressions() throws {
+        // RT-FV1: mutual recursion in total functions must fail
+        let mutualRec = """
+            @Spec(ensures: "false")
+            func ping(_ x: Int32) -> Int32 { return pong(x) }
+            @Spec(ensures: "false")
+            func pong(_ x: Int32) -> Int32 { return ping(x) }
+            """
+        let r1 = try Self.verifySource(mutualRec)
+        #expect(r1.proved == 0 && r1.failed == 2)
+
+        // RT-FV2: `localShadowed` must not leak past nested `if` block exit
+        let shadowLeak = """
+            @Invariant("n >= 0")
+            struct Vault {
+                private var n: Int32
+                @Spec(requires: "n >= 0")
+                init(_ n: Int32) { self.n = n }
+                @Spec(requires: "flag == true", ensures: "self.n >= 0")
+                mutating func corrupt(_ flag: Bool) {
+                    if flag { let n: Int32 = 1 }
+                    n = -5
+                }
+            }
+            """
+        let r2 = try Self.verifySource(shadowLeak)
+        #expect(r2.failed >= 1)
+
+        // RT-FV3: mutating callee inside `while` loop must havoc `self.*`
+        let loopMut = """
+            struct Box {
+                var x: Int32
+                @Spec(ensures: "true")
+                mutating func smash() -> Int32 { self.x = -99; return 0 }
+                @Spec(requires: "self.x == 1", ensures: "self.x == 1")
+                mutating func callInLoop() {
+                    var i: Int32 = 0
+                    while i < 1 {
+                        #loopInvariant(i >= 0 && i <= 1)
+                        #decreases(1 - i)
+                        let _ = smash()
+                        i = i + 1
+                    }
+                }
+            }
+            """
+        let r3 = try Self.verifySource(loopMut)
+        #expect(r3.failed >= 1)
+
+        // RT-FV4: `inout` callee inside `while` loop must havoc mutated variable
+        let loopInout = """
+            @Spec(ensures: "result == 0")
+            func smashVar(_ v: inout Int32) -> Int32 { v = -99; return 0 }
+            @Spec(ensures: "result == 1")
+            func loopInout() -> Int32 {
+                var x: Int32 = 1
+                var i: Int32 = 0
+                while i < 1 {
+                    #loopInvariant(i >= 0 && i <= 1)
+                    #decreases(1 - i)
+                    let _ = smashVar(&x)
+                    i = i + 1
+                }
+                return x
+            }
+            """
+        let r4 = try Self.verifySource(loopInout)
+        #expect(r4.failed >= 1)
+
+        // RT-FV5: side-effecting mutating / `inout` call inside compound expression must fail closed
+        let sameExprMut = """
+            struct Box2 {
+                var x: Int32
+                @Spec(ensures: "result == 0")
+                mutating func smash() -> Int32 { self.x = -99; return 0 }
+                @Spec(requires: "self.x == 1", ensures: "result == 1")
+                mutating func bad() -> Int32 { return (smash() &* 0) &+ self.x }
+            }
+            """
+        #expect(try Self.verifySource(sameExprMut).failed >= 1)
+
+        let sameExprInout = """
+            @Spec(ensures: "result == 0")
+            func smashVar(_ v: inout Int32) -> Int32 { v = -99; return 0 }
+            @Spec(ensures: "result == 1")
+            func bad() -> Int32 {
+                var x: Int32 = 1
+                return smashVar(&x) &+ x
+            }
+            """
+        #expect(try Self.verifySource(sameExprInout).failed >= 1)
+
+        // RT-FP1: disconnected empty `sat` + `(assert false)` must fail structural non-vacuity
+        let vacuousSMT = """
+            ; expect: sat unsat
+            (push 1)
+            (check-sat)
+            (pop 1)
+            (assert false)
+            (check-sat)
+            """
+        let vacHeader = SMT2SpecHeader.parse(vacuousSMT)
+        if case .failed = SMT2Verdict.evaluate(
+            output: "sat\nunsat\n",
+            exitStatus: 0,
+            header: vacHeader,
+            source: vacuousSMT,
+            requireNonVacuity: true
+        ) {
+            // expected
+        } else {
+            Issue.record("disconnected empty sat + (assert false) must fail structural non-vacuity")
+        }
+
+        // RT-FP2: `#[local] Axiom` and `admit.` tactic must be flagged by offline Rocq scanner
+        let rocqAttrSrc = """
+            #[local] Axiom boom : False.
+            Theorem cheat : False.
+            Proof. exact boom. Qed.
+            Theorem admit_thm : False.
+            Proof. admit. Qed.
+            """
+        let rFacts = RocqNames.facts(modules: [("R", rocqAttrSrc)])
+        #expect(rFacts.declarations["R.boom"]?.kind == "axiom")
+        #expect(rFacts.declarations["R.cheat"]?.axioms?.contains("Axiom:R.boom") == true)
+        #expect(rFacts.declarations["R.admit_thm"]?.axioms?.contains("Admitted:tactic") == true)
+    }
 }

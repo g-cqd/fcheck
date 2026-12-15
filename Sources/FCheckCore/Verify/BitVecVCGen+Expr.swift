@@ -14,7 +14,11 @@ extension BitVecVCGen.Builder {
         if let tuple = expr.as(TupleExprSyntax.self), tuple.elements.count == 1,
             let inner = tuple.elements.first?.expression
         {
-            return try lower(inner, in: ctx.nested(), expectedType: expectedType)
+            return try lower(
+                inner,
+                in: ctx.nested(allowSideEffectingCall: ctx.allowSideEffectingCall),
+                expectedType: expectedType
+            )
         }
         if let boolLit = expr.as(BooleanLiteralExprSyntax.self) {
             return .init(smt: boolLit.literal.text, type: .bool)
@@ -63,7 +67,11 @@ extension BitVecVCGen.Builder {
             return try lower(arg, in: ctx.nested(), expectedType: expectedType)
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            return try lowerCall(call, in: ctx.nested(), expectedType: expectedType)
+            return try lowerCall(
+                call,
+                in: ctx.nested(allowSideEffectingCall: ctx.allowSideEffectingCall),
+                expectedType: expectedType
+            )
         }
         if let infix = expr.as(InfixOperatorExprSyntax.self) {
             return try lowerBinaryExpr(
@@ -234,7 +242,7 @@ extension BitVecVCGen.Builder {
             guard case .int(_, let signed) = lhs.type, lhs.type == rhs.type else {
                 throw .unsupported("`\(callee)` requires matching integers")
             }
-            let cmp = callee == "min" ? (signed ? "bvslt" : "bvult") : (signed ? "bvsgt" : "bvugt")
+            let cmp = Self.minMaxCompareOp(isMin: callee == "min", signed: signed)
             return .init(smt: "(ite (\(cmp) \(lhs.smt) \(rhs.smt)) \(lhs.smt) \(rhs.smt))", type: lhs.type)
         }
         // Fixed-width Swift integer conversions: `T(x)`, `T(truncatingIfNeeded: x)`, `T(bitPattern: x)`.
@@ -339,15 +347,25 @@ extension BitVecVCGen.Builder {
         arguments: [LabeledExprSyntax],
         in ctx: BitVecVCGen.LowerContext
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
-        // F22: reject recursion in total functions unless a `decreases:` measure is declared (and
-        // modularly proved; for now reject self-recursion without decreases / reject unverified recursion).
-        if callee.qualifiedName == contract.qualifiedName {
-            if !contract.mayDiverge {
-                throw .unsupported(
-                    "recursive call to total function `\(callee.qualifiedName)` requires termination proof (not yet supported for recursion; mark `effects: .mayDiverge` if non-total)"
-                )
-            }
+        // F22 & RT-FV1: reject direct OR mutual recursion cycles in total functions!
+        if !contract.mayDiverge
+            && (callee.qualifiedName == contract.qualifiedName
+                || catalog.cyclicFunctions.contains(contract.qualifiedName)
+                || (!callee.mayDiverge && catalog.cyclicFunctions.contains(callee.qualifiedName)))
+        {
+            throw .unsupported(
+                "recursive or mutually recursive call involving total function `\(callee.qualifiedName)` requires termination proof (mark `effects: .mayDiverge` if non-total)"
+            )
         }
+        // RT-FV5: side-effecting mutating / `inout` calls cannot appear inside compound expressions
+        // (e.g. `smash() + self.x` or `smashVar(&x) + x`) where sibling operands would read stale state.
+        let isSideEffecting = callee.memberKind == .mutatingMethod || callee.parameters.contains(where: \.isInout)
+        if isSideEffecting && !ctx.allowSideEffectingCall {
+            throw .unsupported(
+                "side-effecting call `\(callee.name)` cannot appear inside a compound expression; bind its result in a separate statement"
+            )
+        }
+        let argCtx = ctx.nested()
         guard ctx.callDepth < Self.maxCallDepth else {
             throw .unsupported(
                 "recursive or deeply nested call to `\(callee.qualifiedName)` exceeds depth \(Self.maxCallDepth)"
@@ -361,12 +379,7 @@ extension BitVecVCGen.Builder {
         if callee.memberKind == .instanceMethod || callee.memberKind == .mutatingMethod,
             let enc = callee.enclosingType, let structSpec = catalog.structs[enc]
         {
-            for field in structSpec.fields {
-                if let fVal = ctx.env["self.\(field.name)"] {
-                    callEnv[field.name] = fVal
-                    callEnv["self.\(field.name)"] = fVal
-                }
-            }
+            BitVecVCGen.bindSelfFields(of: structSpec, from: ctx.env, into: &callEnv)
         }
         for (param, arg) in zip(callee.parameters, arguments) {
             if param.isInout {
@@ -375,14 +388,14 @@ extension BitVecVCGen.Builder {
                     let base = inoutExpr.expression.as(DeclReferenceExprSyntax.self)?.baseName.text
                 {
                     pendingMutatedInouts.insert(base)
-                    callEnv[param.name] = try lower(inoutExpr.expression, in: ctx, expectedType: param.type)
+                    callEnv[param.name] = try lower(inoutExpr.expression, in: argCtx, expectedType: param.type)
                 } else {
                     throw .unsupported(
                         "unsupported inout argument `\(arg.trimmedDescription)` in call to `\(callee.name)`"
                     )
                 }
             } else {
-                callEnv[param.name] = try lower(arg.expression, in: ctx, expectedType: param.type)
+                callEnv[param.name] = try lower(arg.expression, in: argCtx, expectedType: param.type)
             }
         }
         let calleeCtx = ctx.withEnv(callEnv, checkTraps: false, stepCall: true)

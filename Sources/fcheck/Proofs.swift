@@ -213,11 +213,14 @@ struct Proofs: AsyncParsableCommand {
                     let stem = URL(fileURLWithPath: file).lastPathComponent.replacing(".smt2", with: "")
                     guard citedStems.isEmpty || citedStems.contains(stem) else { continue }
                     let header = SMT2SpecHeader.parse(text)
-                    let result = try await runSMTSolver(solverName, file: file, timeout: smt2.timeout)
+                    let result = try await executeChecker(failurePrefix: "cannot run SMT solver `\(solverName)`") {
+                        try await ProofCLISupport.runSMTSolver(solverName, file: file, timeout: smt2.timeout)
+                    }
                     switch SMT2Verdict.evaluate(
                         output: result.output,
                         exitStatus: result.status,
                         header: header,
+                        source: text,
                         requireNonVacuity: true
                     ) {
                     case .passed:
@@ -470,7 +473,9 @@ struct Proofs: AsyncParsableCommand {
         }
         var args = ["tlc", specPath, cfgPath, "--workers", "\(workers)", "--json"]
         if !checkDeadlock { args.append("--no-deadlock") }
-        let outcome = try await runChecker(checker, arguments: args, timeout: timeout)
+        let outcome = try await executeChecker(failurePrefix: "cannot run `\(checker)`") {
+            try await ProofCLISupport.runCommand(checker, arguments: args, timeout: timeout)
+        }
         return (outcome.status == 0, outcome.output)
     }
 
@@ -500,13 +505,12 @@ struct Proofs: AsyncParsableCommand {
         ]
     }
 
-    private func runChecker(
-        _ command: String,
-        arguments: [String],
-        timeout: Duration
+    private func executeChecker(
+        failurePrefix: String,
+        _ work: () async throws -> ProofCLISupport.SolverRunResult
     ) async throws -> (status: Int32, output: String) {
         do {
-            switch try await ProofCLISupport.runCommand(command, arguments: arguments, timeout: timeout) {
+            switch try await work() {
             case .completed(let status, let stdout, let stderr):
                 return (status, stdout.isEmpty ? stderr : stdout)
             case .timedOut(let after):
@@ -515,26 +519,7 @@ struct Proofs: AsyncParsableCommand {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            fail("cannot run `\(command)`: \(error)", status: .internalFailure)
-        }
-    }
-
-    private func runSMTSolver(
-        _ solver: String,
-        file: String,
-        timeout: Duration
-    ) async throws -> (status: Int32, output: String) {
-        do {
-            switch try await ProofCLISupport.runSMTSolver(solver, file: file, timeout: timeout) {
-            case .completed(let status, let stdout, let stderr):
-                return (status, stdout.isEmpty ? stderr : stdout)
-            case .timedOut(let after):
-                return (124, "timed out after \(after)")
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            fail("cannot run SMT solver `\(solver)`: \(error)", status: .internalFailure)
+            fail("\(failurePrefix): \(error)", status: .internalFailure)
         }
     }
 

@@ -309,6 +309,8 @@ public struct VerificationCatalog: Sendable {
     public var unannotatedCallables: [(name: String, arity: Int, enclosingType: String?)]
     /// Per-struct soundness blockers (property observers/wrappers, computed setters, unencapsulated `@Invariant`s) (F09, F21).
     public var structIssues: [String: String]
+    /// Qualified names of functions participating in direct or mutual recursion cycles (F22, RT-FV1).
+    public var cyclicFunctions: Set<String>
 
     public init(
         contracts: [FunctionContract] = [],
@@ -324,6 +326,49 @@ public struct VerificationCatalog: Sendable {
         self.shadowedBuiltins = shadowedBuiltins
         self.unannotatedCallables = unannotatedCallables
         self.structIssues = structIssues
+        self.cyclicFunctions = []
+        self.cyclicFunctions = computeCyclicFunctions()
+    }
+
+    private func computeCyclicFunctions() -> Set<String> {
+        final class CallCollector: SyntaxVisitor {
+            var calls: [(name: String, arity: Int)] = []
+            override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+                let raw = node.calledExpression.trimmedDescription
+                let clean = raw.hasPrefix("Self.") ? String(raw.dropFirst(5)) : raw
+                calls.append((clean, node.arguments.count))
+                return .visitChildren
+            }
+        }
+        var adj: [String: Set<String>] = [:]
+        for c in contracts {
+            guard let body = c.body else { continue }
+            let collector = CallCollector(viewMode: .sourceAccurate)
+            collector.walk(body)
+            var targets: Set<String> = []
+            for call in collector.calls {
+                if let target = lookup(callee: call.name, arity: call.arity, enclosingType: c.enclosingType) {
+                    targets.insert(target.qualifiedName)
+                }
+            }
+            adj[c.qualifiedName] = targets
+        }
+        var cyclic: Set<String> = []
+        for c in contracts {
+            let start = c.qualifiedName
+            var stack = Array(adj[start] ?? [])
+            var visited: Set<String> = []
+            while let cur = stack.popLast() {
+                if cur == start {
+                    cyclic.insert(start)
+                    break
+                }
+                if visited.insert(cur).inserted {
+                    stack.append(contentsOf: adj[cur] ?? [])
+                }
+            }
+        }
+        return cyclic
     }
 
     /// Strict scope-aware callee lookup (F20):

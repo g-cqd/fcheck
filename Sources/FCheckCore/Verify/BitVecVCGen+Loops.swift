@@ -26,23 +26,24 @@ extension BitVecVCGen.Builder {
         }
         let remainingBody = CodeBlockItemListSyntax(Array(whileStmt.body.statements.dropFirst()))
 
-        let entryInv = try lowerBoolCondition(
+        _ = try lowerAndCheckCondition(
             invExpr,
+            kind: .loopInvariant,
+            description: "loop invariant `\(invExpr.trimmedDescription)` holds on entry",
             in: .init(env: state.env, pathCond: state.pathCond, checkTraps: false, depth: depth + 1),
             context: "#loopInvariant"
         )
-        checks.append(
-            .init(
-                kind: .loopInvariant,
-                description: "loop invariant `\(invExpr.trimmedDescription)` holds on entry",
-                pathCond: state.pathCond,
-                condition: entryInv
-            )
-        )
 
-        // F10: collect ALL modified state keys — unqualified identifiers, `self.field` writes,
-        // `s.field` writes, and subscript writes `buf[i] = ...`, plus mirror keys (`self.x` <-> `x`)!
-        var modifiedSet = Self.assignedTargets(in: remainingBody)
+        // F10, RT-FV3, RT-FV4: collect ALL modified state keys — unqualified identifiers,
+        // `self.field` writes, `s.field` writes, subscript writes `buf[i] = ...`, `inout` call
+        // arguments `&x`, and mutating method calls `smash()` / `self.smash()` / `s.bump()`,
+        // plus mirror keys (`self.x` <-> `x`)!
+        var modifiedSet = Self.assignedTargets(
+            in: remainingBody,
+            catalog: catalog,
+            enclosingType: contract.enclosingType,
+            envKeys: Set(state.env.keys)
+        )
         for key in Array(modifiedSet) {
             if key.hasPrefix("self.") {
                 let bare = String(key.dropFirst(5))
@@ -190,9 +191,24 @@ extension BitVecVCGen.Builder {
         return rank
     }
 
-    private static func assignedTargets(in items: CodeBlockItemListSyntax) -> Set<String> {
+    private static func assignedTargets(
+        in items: CodeBlockItemListSyntax,
+        catalog: VerificationCatalog,
+        enclosingType: String?,
+        envKeys: Set<String>
+    ) -> Set<String> {
         final class Collector: SyntaxVisitor {
+            let catalog: VerificationCatalog
+            let enclosingType: String?
+            let envKeys: Set<String>
             var names: Set<String> = []
+
+            init(catalog: VerificationCatalog, enclosingType: String?, envKeys: Set<String>) {
+                self.catalog = catalog
+                self.enclosingType = enclosingType
+                self.envKeys = envKeys
+                super.init(viewMode: .sourceAccurate)
+            }
 
             private func recordLHS(_ expr: ExprSyntax) {
                 if let ident = expr.as(DeclReferenceExprSyntax.self)?.baseName.text {
@@ -207,6 +223,48 @@ extension BitVecVCGen.Builder {
                 }
             }
 
+            private func havocStructFields(prefix: String) {
+                for key in envKeys where key.hasPrefix("\(prefix).") {
+                    names.insert(key)
+                }
+            }
+
+            override func visit(_ node: InOutExprSyntax) -> SyntaxVisitorContinueKind {
+                // RT-FV4: any `&x` / `&self.x` / `&s.field` inside a loop mutates that target!
+                recordLHS(node.expression)
+                return .visitChildren
+            }
+
+            override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+                // RT-FV3: mutating method calls inside a loop mutate `self.*` (or receiver `s.*`)!
+                if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
+                    let base = member.base?.trimmedDescription ?? ""
+                    let methodName = member.declName.baseName.text
+                    if base == "self" {
+                        if let target = catalog.lookup(
+                            callee: methodName,
+                            arity: node.arguments.count,
+                            enclosingType: enclosingType
+                        ) {
+                            if target.memberKind == .mutatingMethod { havocStructFields(prefix: "self") }
+                        } else {
+                            havocStructFields(prefix: "self")
+                        }
+                    } else if !base.isEmpty {
+                        havocStructFields(prefix: base)
+                    }
+                } else if let ref = node.calledExpression.as(DeclReferenceExprSyntax.self) {
+                    if let target = catalog.lookup(
+                        callee: ref.baseName.text,
+                        arity: node.arguments.count,
+                        enclosingType: enclosingType
+                    ), target.memberKind == .mutatingMethod {
+                        havocStructFields(prefix: "self")
+                    }
+                }
+                return .visitChildren
+            }
+
             override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
                 let elems = Array(node.elements)
                 if elems.count >= 3,
@@ -217,6 +275,7 @@ extension BitVecVCGen.Builder {
                 }
                 return .visitChildren
             }
+
             override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
                 let op = node.operator.trimmedDescription
                 if op == "=" || (op.hasSuffix("=") && !["==", "!=", "<=", ">="].contains(op)) {
@@ -225,7 +284,7 @@ extension BitVecVCGen.Builder {
                 return .visitChildren
             }
         }
-        let collector = Collector(viewMode: .sourceAccurate)
+        let collector = Collector(catalog: catalog, enclosingType: enclosingType, envKeys: envKeys)
         collector.walk(items)
         return collector.names
     }
