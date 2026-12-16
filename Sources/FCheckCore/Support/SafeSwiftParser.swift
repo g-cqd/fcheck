@@ -63,6 +63,8 @@ public enum SafeSwiftParser {
         var maxPP = 0
         var curChain = 0
         var maxChain = 0
+        // `else` runs (`else if` ladders) are tracked separately: they must NOT reset at newlines.
+        var elseRun = 0
 
         var blockCommentDepth = 0
         var interpBraceStack: [Int] = []
@@ -149,6 +151,18 @@ public enum SafeSwiftParser {
             if b == 0x0A {
                 atLineStart = true
                 hadWhitespaceSinceToken = true
+                // Report #23 §2: a newline at paren/bracket depth 0 ends the statement unless the line
+                // trails an operator/`,`/`(`/`.`/`:` or the next token continues it (`.`, `?`, `:`, a
+                // binary operator, `else`, `)`/`]`/`,`); sibling statements then never accumulate
+                // into one chain budget (`if a < b { s += 1 }` repeated 5,000 times is valid Swift).
+                if parenDepth == 0 && bracketDepth == 0 && !Self.isContinuationByte(lastNonSpaceByte) {
+                    let k = skipWhitespaceAndComments(bytes, from: i + 1)
+                    let nextContinues =
+                        k < n
+                        && (Self.isContinuationByte(bytes[k]) || bytes[k] == 0x29 || bytes[k] == 0x5D
+                            || bytes[k] == 0x2C || matchesKeyword(bytes, at: k, "else"))
+                    if !nextContinues { curChain = 0 }
+                }
                 i += 1
                 continue
             }
@@ -230,6 +244,7 @@ public enum SafeSwiftParser {
                     || matchesKeyword(bytes, at: i, "var"))
             {
                 curChain = 0
+                elseRun = 0
                 angleDepth = 0
             } else if atLineStart && totalDepth <= 1 && angleDepth > 0 && lastNonSpaceByte != 0x3C
                 && lastNonSpaceByte != 0x2C && lastNonSpaceByte != 0x26
@@ -277,8 +292,16 @@ public enum SafeSwiftParser {
                 i += 1
                 continue
             }
+            if matchesKeyword(bytes, at: i, "else") {
+                elseRun += 1
+                if elseRun > maxChain { maxChain = elseRun }
+                lastNonSpaceByte = 0x65
+                lastTokenEndedType = false
+                hadWhitespaceSinceToken = false
+                i += 4
+                continue
+            }
             if matchesKeyword(bytes, at: i, "try") || matchesKeyword(bytes, at: i, "await")
-                || matchesKeyword(bytes, at: i, "else")
                 || matchesKeyword(bytes, at: i, "repeat")
                 || matchesKeyword(bytes, at: i, "consume")
                 || matchesKeyword(bytes, at: i, "copy")
@@ -294,6 +317,7 @@ public enum SafeSwiftParser {
             }
             if b == 0x3B {  // ; resets expression chain & angle depth
                 curChain = 0
+                elseRun = 0
                 angleDepth = 0
                 lastNonSpaceByte = b
                 lastTokenEndedType = false
@@ -347,6 +371,7 @@ public enum SafeSwiftParser {
                             || matchesKeyword(bytes, at: k, "else"))
                     if !continuesAfterBrace {
                         curChain = 0
+                        elseRun = 0
                     }
                 }
                 lastTokenEndedType = false
@@ -433,6 +458,17 @@ public enum SafeSwiftParser {
             preprocessor: maxPP,
             maxChain: maxChain
         )
+    }
+
+    /// Bytes that begin or trail a continued expression (operators, `.`, `?`, `:`, `(`, `[`, `,`, `=`, `<`, `>`).
+    private static func isContinuationByte(_ b: UInt8) -> Bool {
+        switch b {
+        case 0x2E, 0x3F, 0x3A, 0x28, 0x5B, 0x2C, 0x3D, 0x3C, 0x3E, 0x2B, 0x2D, 0x2A, 0x2F, 0x25,
+            0x26, 0x7C, 0x5E, 0x7E, 0x21:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func skipWhitespaceAndComments(_ bytes: [UInt8], from start: Int) -> Int {
