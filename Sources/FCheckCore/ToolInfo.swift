@@ -1,5 +1,5 @@
 public enum ToolInfo {
     public static let name = "fcheck"
-    public static let version = "0.12.14"
+    public static let version = "0.12.15"
     public static let informationURI = "https://github.com/g-cqd/fcheck"
 }

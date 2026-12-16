@@ -3,8 +3,12 @@ import SwiftParser
 public import SwiftSyntax
 
 /// O(N) strictly iterative, zero-recursion Swift source pre-scanner and stack-safe parser wrapper
-/// (Report #13: eliminates `SIGBUS` cooperative-thread stack overflow AND exponential `[` lookahead
-/// blowup in `SwiftParser.Parser.parse`, and detects parser nesting-limit truncation!).
+/// (Reports #13–#19):
+/// - Eliminates `SIGBUS` cooperative-thread (512 KB) stack overflow permanently by ALWAYS running
+///   `SwiftParser.Parser.parse` and `SyntaxVisitor` walks on a dedicated 32 MB stack thread pool
+///   (zero heuristic guesswork on whether an expression continues across comments/closures/`&`!).
+/// - Rejects pathological exponential `[` lookahead and extreme nesting/chains in O(N) linear time
+///   before invoking `SwiftParser`.
 public enum SafeSwiftParser {
     /// Outcome of scanning & parsing a Swift source file.
     public enum ParseOutcome: Sendable {
@@ -22,8 +26,8 @@ public enum SafeSwiftParser {
     public static let maxSafeAngleDepth = 150
     public static let maxSafePreprocessorDepth = 150
     public static let maxSafeChainRun = 4_000
-    /// Threshold above which `SwiftParser` / `SyntaxVisitor` runs on a dedicated 8 MB stack thread
-    /// instead of a 512 KB cooperative-pool task thread (Report #13, Report #15 §1).
+    /// Threshold retained for API compatibility; `needsLargeStack` is unconditionally `true` so no
+    /// 512 KB cooperative pool thread ever runs recursive `SwiftParser` or `SyntaxVisitor` (Report #19 §1).
     public static let inlineStackSafeDepth = 24
 
     public struct DepthMetrics: Sendable {
@@ -34,17 +38,15 @@ public enum SafeSwiftParser {
         public var preprocessor: Int
         public var maxChain: Int
 
-        public var needsLargeStack: Bool {
-            total > SafeSwiftParser.inlineStackSafeDepth
-                || angle > 12
-                || preprocessor > 12
-                || maxChain > 40
-        }
+        /// Always `true`: every SwiftSyntax parse & tree walk executes on the dedicated 32 MB
+        /// large-stack worker thread so byte-level heuristics can NEVER misclassify a file onto a
+        /// 512 KB cooperative thread (Report #19 §1).
+        public var needsLargeStack: Bool { true }
     }
 
     /// Strictly iterative, single-pass O(N) lexical nesting & chain scanner (zero recursion).
     /// Measures `(`, `[`, `{`, `<` (generics), `#if` preprocessor depth, and long syntactic chains
-    /// (`->`, `else if`, `try`, `await`, `.`, `?`) so cooperative 512 KB threads NEVER SIGBUS (Report #15 §1).
+    /// (`->`, `else if`, `try`, `await`, `.`, `?`, `][`, `)(`).
     public static func scanMaxDepths(utf8 bytes: [UInt8]) -> DepthMetrics {
         let n = bytes.count
         var i = 0
@@ -150,13 +152,13 @@ public enum SafeSwiftParser {
                     if ppDepth > 0 { ppDepth -= 1 }
                 }
             }
-            atLineStart = false
 
             // Raw or regular string literals
             if b == 0x23 {
                 var h = 0
                 while i + h < n && bytes[i + h] == 0x23 { h += 1 }
                 if i + h < n && bytes[i + h] == 0x22 {
+                    atLineStart = false
                     stringHashes = h
                     if i + h + 2 < n && bytes[i + h + 1] == 0x22 && bytes[i + h + 2] == 0x22 {
                         isMultilineString = true; inString = true; i += h + 3; continue
@@ -164,12 +166,27 @@ public enum SafeSwiftParser {
                     isMultilineString = false; inString = true; i += h + 1; continue
                 }
             } else if b == 0x22 {
+                atLineStart = false
                 stringHashes = 0
                 if i + 2 < n && bytes[i + 1] == 0x22 && bytes[i + 2] == 0x22 {
                     isMultilineString = true; inString = true; i += 3; continue
                 }
                 isMultilineString = false; inString = true; i += 1; continue
             }
+
+            // Report #19 §1: only reset `curChain` at top-level declaration keywords when at line
+            // start (or after `;`/`}`), NEVER after `.` (so `a.func.func...` never resets `curChain`!).
+            if totalDepth == 0 && (atLineStart || lastNonSpaceByte == 0x3B || lastNonSpaceByte == 0x7D)
+                && (matchesKeyword(bytes, at: i, "func") || matchesKeyword(bytes, at: i, "struct")
+                    || matchesKeyword(bytes, at: i, "class") || matchesKeyword(bytes, at: i, "enum")
+                    || matchesKeyword(bytes, at: i, "actor") || matchesKeyword(bytes, at: i, "protocol")
+                    || matchesKeyword(bytes, at: i, "extension") || matchesKeyword(bytes, at: i, "import")
+                    || matchesKeyword(bytes, at: i, "typealias"))
+            {
+                curChain = 0
+                angleDepth = 0
+            }
+            atLineStart = false
 
             // Chain operators (`->`, `.`, `?`) and chained keywords (`else if`, `try`, `await`)
             if b == 0x2D, i + 1 < n, bytes[i + 1] == 0x3E {  // ->
@@ -199,22 +216,9 @@ public enum SafeSwiftParser {
                 curChain = 0
                 angleDepth = 0
             }
-            // Report #18 §5: reset `curChain` at top-level declaration keywords so files with
-            // thousands of independent functions never trip the single-expression chain cap!
-            if totalDepth == 0
-                && (matchesKeyword(bytes, at: i, "func") || matchesKeyword(bytes, at: i, "struct")
-                    || matchesKeyword(bytes, at: i, "class") || matchesKeyword(bytes, at: i, "enum")
-                    || matchesKeyword(bytes, at: i, "actor") || matchesKeyword(bytes, at: i, "protocol")
-                    || matchesKeyword(bytes, at: i, "extension") || matchesKeyword(bytes, at: i, "import")
-                    || matchesKeyword(bytes, at: i, "typealias"))
-            {
-                curChain = 0
-                angleDepth = 0
-            }
 
             switch b {
             case 0x28:  // (
-                // Report #17 §1 (`min-callcall.swift`): count postfix `)(` and `](` chains!
                 if lastNonSpaceByte == 0x29 || lastNonSpaceByte == 0x5D {
                     curChain += 1
                     if curChain > maxChain { maxChain = curChain }
@@ -230,7 +234,6 @@ public enum SafeSwiftParser {
                     inString = true
                 }
             case 0x5B:  // [
-                // Report #17 §1 (`min-subscriptchain.swift`): count postfix `][` and `)[` chains!
                 if lastNonSpaceByte == 0x5D || lastNonSpaceByte == 0x29 {
                     curChain += 1
                     if curChain > maxChain { maxChain = curChain }
@@ -248,28 +251,33 @@ public enum SafeSwiftParser {
             case 0x7D:  // }
                 angleDepth = 0
                 if totalDepth > 0 { totalDepth -= 1 }
-                // Reset `curChain` after `}` UNLESS followed by a continuation (`else`, `.`, `?`, `(`, `[`, `->`),
-                // so `if {} else if {}` chains are still caught while independent functions reset cleanly!
-                var k = i + 1
-                while k < n && (bytes[k] == 0x20 || bytes[k] == 0x09 || bytes[k] == 0x0A || bytes[k] == 0x0D) {
-                    k += 1
+                // Report #19 §1: ONLY reset `curChain` when closing a top-level declaration
+                // (`totalDepth == 0`) AND the next non-whitespace/non-comment token is NOT a
+                // continuation (`.`, `?`, `(`, `[`, `)`, `]`, `,`, `->`, `else`).
+                if totalDepth == 0 {
+                    let k = skipWhitespaceAndComments(bytes, from: i + 1)
+                    let continuesAfterBrace =
+                        k < n
+                        && (bytes[k] == 0x2E || bytes[k] == 0x3F || bytes[k] == 0x28 || bytes[k] == 0x5B
+                            || bytes[k] == 0x29 || bytes[k] == 0x5D || bytes[k] == 0x2C
+                            || (bytes[k] == 0x2D && k + 1 < n && bytes[k + 1] == 0x3E)
+                            || matchesKeyword(bytes, at: k, "else"))
+                    if !continuesAfterBrace {
+                        curChain = 0
+                    }
                 }
-                let continuesAfterBrace =
-                    k < n
-                    && (bytes[k] == 0x2E || bytes[k] == 0x3F || bytes[k] == 0x28 || bytes[k] == 0x5B
-                        || (bytes[k] == 0x2D && k + 1 < n && bytes[k + 1] == 0x3E)
-                        || matchesKeyword(bytes, at: k, "else"))
-                if !continuesAfterBrace {
-                    curChain = 0
+            case 0x26:  // &
+                // Report #19 §1: single `&` IS valid inside generic protocol compositions `A<P & Q>`!
+                // Only `&&` is a boolean expression operator that resets generic `angleDepth`.
+                if i + 1 < n && bytes[i + 1] == 0x26 {
+                    angleDepth = 0
+                    lastNonSpaceByte = 0x26
+                    i += 2
+                    continue
                 }
-            case 0x26, 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x21, 0x5E:  // & | = + - * / % ! ^
-                // Report #18 §5: binary expression operators cannot appear inside a generic `<...>` argument list,
-                // so 150+ unspaced comparisons (`a<b && c<d && ...`) on one line reset `angleDepth` cleanly.
+            case 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x21, 0x5E:  // | = + - * / % ! ^
                 angleDepth = 0
             case 0x3C:  // <
-                // Report #17 §2: ONLY count generic angle-bracket `<` (immediately preceded by an
-                // identifier / `]` / `)` with NO whitespace and NOT followed by `=`, `<`, or space),
-                // so `a < b`, `a <= b`, `0..<n`, and `a << 1` NEVER cause false rejections!
                 let prevIsTypeEnd = i > 0 && (isIdentByte(bytes[i - 1]) || bytes[i - 1] == 0x5D || bytes[i - 1] == 0x29)
                 let nextByte = (i + 1 < n) ? bytes[i + 1] : 0
                 let nextIsGenericStart =
@@ -287,6 +295,7 @@ public enum SafeSwiftParser {
             lastNonSpaceByte = b
             i += 1
         }
+
         return DepthMetrics(
             total: maxTotal,
             bracket: maxBracket,
@@ -297,20 +306,46 @@ public enum SafeSwiftParser {
         )
     }
 
-    private static func matchesASCII(_ bytes: [UInt8], at i: Int, _ prefix: String) -> Bool {
-        let p = Array(prefix.utf8)
-        guard i + p.count <= bytes.count else { return false }
-        for k in 0..<p.count where bytes[i + k] != p[k] { return false }
+    private static func skipWhitespaceAndComments(_ bytes: [UInt8], from start: Int) -> Int {
+        let n = bytes.count
+        var k = start
+        while k < n {
+            let b = bytes[k]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                k += 1
+            } else if b == 0x2F, k + 1 < n, bytes[k + 1] == 0x2F {
+                k += 2
+                while k < n && bytes[k] != 0x0A { k += 1 }
+            } else if b == 0x2F, k + 1 < n, bytes[k + 1] == 0x2A {
+                k += 2
+                var depth = 1
+                while k < n && depth > 0 {
+                    if bytes[k] == 0x2F, k + 1 < n, bytes[k + 1] == 0x2A {
+                        depth += 1; k += 2
+                    } else if bytes[k] == 0x2A, k + 1 < n, bytes[k + 1] == 0x2F {
+                        depth -= 1; k += 2
+                    } else {
+                        k += 1
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        return k
+    }
+
+    private static func matchesASCII(_ bytes: [UInt8], at idx: Int, _ prefix: StaticString) -> Bool {
+        let pBytes = Array(prefix.description.utf8)
+        guard idx + pBytes.count <= bytes.count else { return false }
+        for j in 0..<pBytes.count where bytes[idx + j] != pBytes[j] { return false }
+        if idx + pBytes.count < bytes.count, isIdentByte(bytes[idx + pBytes.count]) { return false }
         return true
     }
 
-    private static func matchesKeyword(_ bytes: [UInt8], at i: Int, _ word: String) -> Bool {
-        let p = Array(word.utf8)
-        guard i + p.count <= bytes.count else { return false }
-        if i > 0 && isIdentByte(bytes[i - 1]) { return false }
-        for k in 0..<p.count where bytes[i + k] != p[k] { return false }
-        if i + p.count < bytes.count && isIdentByte(bytes[i + p.count]) { return false }
-        return true
+    private static func matchesKeyword(_ bytes: [UInt8], at idx: Int, _ kw: StaticString) -> Bool {
+        if idx > 0, isIdentByte(bytes[idx - 1]) { return false }
+        return matchesASCII(bytes, at: idx, kw)
     }
 
     private static func isIdentByte(_ b: UInt8) -> Bool {
@@ -318,9 +353,8 @@ public enum SafeSwiftParser {
     }
 
     /// Parses Swift source safely after O(N) iterative depth/bracket/chain screening.
-    /// Ordinary shallow files parse inline with zero thread overhead; deeper files run on an 8 MB
-    /// dedicated stack thread so cooperative async threads (512 KB stack) NEVER SIGBUS, and extreme
-    /// nesting/chains fail closed in O(N) linear time (Report #13, Report #15 §1).
+    /// Always runs `SwiftParser.Parser.parse` on a dedicated 32 MB stack worker thread so
+    /// cooperative async threads (512 KB stack) NEVER SIGBUS on any valid Swift file (Report #19 §1).
     public static func parse(source: String, rejectSyntaxErrors: Bool = false) -> ParseOutcome {
         let depths = scanMaxDepths(utf8: Array(source.utf8))
         if depths.bracket > maxSafeBracketDepth {
@@ -353,7 +387,7 @@ public enum SafeSwiftParser {
                     "expression/statement chain length \(depths.maxChain) exceeds safe parser limit (\(maxSafeChainRun))"
             )
         }
-        let tree = depths.needsLargeStack ? parseOnLargeStack(source: source) : Parser.parse(source: source)
+        let tree = parseOnLargeStack(source: source)
         if depths.total > 20 && tree.hasError {
             return .nestingLimitExceeded(
                 reason:
@@ -366,6 +400,61 @@ public enum SafeSwiftParser {
         return .parsed(tree)
     }
 
+    /// Persistent pool of 32 MB stack worker threads so EVERY SwiftSyntax parse & AST walk runs
+    /// safely off the 512 KB cooperative pool without per-file pthread spawn overhead (Report #19 §1).
+    private final class LargeStackWorkerPool: @unchecked Sendable {
+        static let shared = LargeStackWorkerPool(
+            workerCount: max(2, min(8, ProcessInfo.processInfo.activeProcessorCount))
+        )
+
+        private let cond = NSCondition()
+        private var queue: [@Sendable () -> Void] = []
+
+        init(workerCount: Int) {
+            for idx in 0..<workerCount {
+                let thread = Thread { [self] in self.workerLoop() }
+                thread.name = "fcheck.large-stack-\(idx)"
+                thread.stackSize = 32 * 1024 * 1024
+                thread.start()
+            }
+        }
+
+        private func workerLoop() {
+            while true {
+                cond.lock()
+                while queue.isEmpty { cond.wait() }
+                let task = queue.removeFirst()
+                cond.unlock()
+                task()
+            }
+        }
+
+        func runSync<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T {
+            // Re-entrancy guard: if we are ALREADY on one of our 32 MB worker threads, run inline
+            // immediately (avoids thread-pool deadlock when a large-stack walk calls `parse`!).
+            if Thread.current.name?.hasPrefix("fcheck.large-stack-") == true {
+                return body()
+            }
+            let box = StackResultBox<T>()
+            cond.lock()
+            queue.append {
+                let result = body()
+                box.cond.lock()
+                box.value = result
+                box.done = true
+                box.cond.signal()
+                box.cond.unlock()
+            }
+            cond.signal()
+            cond.unlock()
+            box.cond.lock()
+            while !box.done { box.cond.wait() }
+            let out = box.value!
+            box.cond.unlock()
+            return out
+        }
+    }
+
     private final class StackResultBox<T: Sendable>: @unchecked Sendable {
         var value: T?
         var done = false
@@ -373,31 +462,13 @@ public enum SafeSwiftParser {
         init() {}
     }
 
-    /// Runs a SwiftSyntax-walking closure on a dedicated 8 MB stack `Thread` when `depth > inlineStackSafeDepth`,
-    /// or inline for shallow files (zero pthread explosion under parallel scans!).
+    /// Runs a SwiftSyntax-walking closure on a dedicated 32 MB stack worker thread (re-entrant safe
+    /// when already running on a worker thread).
     public static func runOnLargeStack<T: Sendable>(
-        ifDepthExceedsInline needsLargeStack: Bool = true,
+        ifDepthExceedsInline _: Bool = true,
         _ body: @escaping @Sendable () -> T
     ) -> T {
-        guard needsLargeStack else { return body() }
-        let box = StackResultBox<T>()
-        let thread = Thread {
-            let result = body()
-            box.cond.lock()
-            box.value = result
-            box.done = true
-            box.cond.signal()
-            box.cond.unlock()
-        }
-        // 32 MB stack matches debug SwiftSyntax/DeclarationExtractor walks on 3,000-deep chains (`DeepTreeTests`)
-        // without touching cooperative pool threads (512 KB)!
-        thread.stackSize = 32 * 1024 * 1024
-        thread.start()
-        box.cond.lock()
-        while !box.done { box.cond.wait() }
-        let out = box.value!
-        box.cond.unlock()
-        return out
+        LargeStackWorkerPool.shared.runSync(body)
     }
 
     private static func parseOnLargeStack(source: String) -> SourceFileSyntax {
