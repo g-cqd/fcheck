@@ -369,10 +369,13 @@ public enum SafeSwiftParser {
                     i += 2
                     continue
                 }
+                // Report #22 §2 (`band90.swift`): count single bitwise `&` into `curChain` while
+                // keeping `angleDepth` intact for protocol compositions `A<P & Q>`!
+                bumpChain()
                 lastTokenEndedType = false
-            case 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x5E:  // | = + - * / % ^
-                // Report #21 §2: count binary operators into `curChain` so `paren_x_binop` and
-                // 200k-term flat `check_binop` chains are caught in O(N) before `SwiftParser`!
+            case 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x5E, 0x7E:  // | = + - * / % ^ ~
+                // Report #21/22 §2: count binary/prefix operators into `curChain` so `paren_x_binop`,
+                // `band90`, and flat `check_binop` chains are caught in O(N) before `SwiftParser`!
                 angleDepth = 0
                 bumpChain()
                 if i + 1 < n && (bytes[i + 1] == b || bytes[i + 1] == 0x3D) {
@@ -384,20 +387,34 @@ public enum SafeSwiftParser {
                 }
                 lastTokenEndedType = false
             case 0x3C:  // <
-                // Report #21 §2 (`gen9.py`): count generic `<` whenever the preceding token ended a
-                // type name (ASCII ident, UTF-8 ident `>= 0x80`, backtick `` ` ``, `]`, `)`) AND
-                // either there was NO whitespace before `<` (handles `A<`, `A/**/<`, `` `A`< ``,
-                // `α<`) — while still ignoring spaced binary `a < b`, `a <= b`, `0..<n`, and `a << 1`!
+                // Report #21/22 §2:
+                // 1) `<` immediately after a type token with no whitespace (`A<`, `A/**/<`, `` `A`< ``,
+                //    `α<`) increments `angleDepth` directly (limit 150).
+                // 2) Spaced `<` after a type token (`A <A <...>>` or `A /*c*/ <...`, Report #22
+                //    `min11-spaced_before_lt.swift`) bumps `curChain` by 2 (so 2,001 spaced `<`
+                //    in one expression hits `maxSafeChainRun = 4_000` well before 32 MB stack
+                //    overflow at ~3,181, while 200+ normal `a < b` comparisons stay far under!).
                 let nextByte = (i + 1 < n) ? bytes[i + 1] : 0
                 let nextIsGenericStart = nextByte != 0 && nextByte != 0x3D && nextByte != 0x3C
                 if lastTokenEndedType && !hadWhitespaceSinceToken && nextIsGenericStart {
                     angleDepth += 1
                     if angleDepth > maxAngle { maxAngle = angleDepth }
+                } else if lastTokenEndedType && nextIsGenericStart {
+                    bumpChain(2)
                 } else {
                     bumpChain()
                 }
                 lastTokenEndedType = false
             case 0x3E:  // >
+                if i + 1 < n && bytes[i + 1] == 0x3E && angleDepth == 0 {
+                    // Report #22 §2: count shift-right `>>` operator into `curChain` when outside generics.
+                    bumpChain()
+                    lastNonSpaceByte = 0x3E
+                    lastTokenEndedType = false
+                    hadWhitespaceSinceToken = false
+                    i += 2
+                    continue
+                }
                 if angleDepth > 0 { angleDepth -= 1 }
                 lastTokenEndedType = true
             default:
