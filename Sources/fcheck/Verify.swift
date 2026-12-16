@@ -98,6 +98,21 @@ struct Verify: AsyncParsableCommand {
         let counterexample: String?
     }
 
+    private struct PreparedContract: Sendable {
+        let name: String
+        let qualifiedName: String
+        let path: String
+        let line: Int
+        let unit: BitVecVCGen.GeneratedUnit?
+        let error: String?
+    }
+
+    private struct PreparedBatch: Sendable {
+        let readErrors: [(path: String, reason: String)]
+        let emittedTargets: [(path: String, content: String)]
+        let contracts: [PreparedContract]
+    }
+
     func run() async throws {
         let cwd = FileManager.default.currentDirectoryPath
         let roots = paths.isEmpty ? ["."] : paths
@@ -106,45 +121,103 @@ struct Verify: AsyncParsableCommand {
             throw ExitCode(ExitStatus.usage.rawValue)
         }
         let files = roots.flatMap { Self.swiftFiles($0, root: cwd) }
-        var scans: [SpecScan] = []
-        var readErrors: [(path: String, reason: String)] = []
-        for file in files {
-            do {
-                let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
-                let src = String(decoding: bytes, as: UTF8.self)
-                let needsLargeStack = SafeSwiftParser.scanMaxDepths(utf8: bytes).needsLargeStack
-                switch SafeSwiftParser.parse(source: src, rejectSyntaxErrors: true) {
-                case .parsed(let tree):
-                    scans.append(
-                        SafeSwiftParser.runOnLargeStack(ifDepthExceedsInline: needsLargeStack) {
-                            SpecScan(path: file, source: tree)
-                        }
-                    )
-                case .nestingLimitExceeded(let reason):
-                    // Report #13: fail closed without crashing on deeply nested Swift syntax!
-                    readErrors.append((path: file, reason: reason))
-                }
-            } catch {
-                // F23: never silently drop unreadable or oversized files; report error and exit non-zero!
-                readErrors.append((path: file, reason: "\(error)"))
-            }
-        }
-        let catalog = SpecScan.catalog(from: scans)
-        let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
         let silByFile = auditSil ? try await captureSILByFile(files) : [:]
+        let emitLeanOpt = emitLean
+        let emitLeanProjectOpt = emitLeanProject
+        let emitRocqOpt = emitRocq
+        let emitChecksOpt = emitChecks
+        let modName = moduleName
 
-        var anyFailed = !readErrors.isEmpty
-        for err in readErrors {
+        // Report #20 §2: run ALL SwiftSyntax parsing, contract scanning, operator folding, VC
+        // generation, artifact emission, AND syntax-tree deallocation on the 32 MB worker pool so
+        // no `RawSyntaxArena.__deallocating_deinit` or recursive `foldAll` ever touches a 544 KB
+        // cooperative async task thread!
+        let batch: PreparedBatch = SafeSwiftParser.runOnLargeStack {
+            var scans: [SpecScan] = []
+            var readErrors: [(path: String, reason: String)] = []
+            for file in files {
+                do {
+                    let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
+                    let src = String(decoding: bytes, as: UTF8.self)
+                    switch SafeSwiftParser.parse(source: src, rejectSyntaxErrors: true) {
+                    case .parsed(let tree):
+                        scans.append(SpecScan(path: file, source: tree))
+                    case .nestingLimitExceeded(let reason):
+                        readErrors.append((path: file, reason: reason))
+                    }
+                } catch {
+                    readErrors.append((path: file, reason: "\(error)"))
+                }
+            }
+            let catalog = SpecScan.catalog(from: scans)
+            let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
+            var targets: [(path: String, content: String)] = []
+            if let leanFile = emitLeanOpt {
+                targets.append((leanFile, SpecLowering.emitLean(moduleName: modName, contracts: verifiable)))
+            }
+            if let leanDir = emitLeanProjectOpt {
+                for (name, body) in SpecLowering.emitLeanProject(moduleName: modName, contracts: verifiable).files
+                    .sorted(by: { $0.key < $1.key })
+                {
+                    targets.append((leanDir + "/" + name, body))
+                }
+            }
+            if let rocqFile = emitRocqOpt {
+                targets.append((rocqFile, SpecLowering.emitRocq(moduleName: modName, contracts: verifiable)))
+            }
+            if let checksFile = emitChecksOpt {
+                let text = SpecLowering.emitSwiftChecks(
+                    moduleImport: modName,
+                    suiteName: "\(modName)ContractChecksTests",
+                    contracts: verifiable
+                )
+                targets.append((checksFile, text))
+            }
+            var prepared: [PreparedContract] = []
+            prepared.reserveCapacity(verifiable.count)
+            for contract in verifiable {
+                do {
+                    let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
+                    prepared.append(
+                        PreparedContract(
+                            name: contract.name,
+                            qualifiedName: contract.qualifiedName,
+                            path: contract.path,
+                            line: contract.line,
+                            unit: unit,
+                            error: nil
+                        )
+                    )
+                } catch {
+                    prepared.append(
+                        PreparedContract(
+                            name: contract.name,
+                            qualifiedName: contract.qualifiedName,
+                            path: contract.path,
+                            line: contract.line,
+                            unit: nil,
+                            error: "\(error)"
+                        )
+                    )
+                }
+            }
+            return PreparedBatch(readErrors: readErrors, emittedTargets: targets, contracts: prepared)
+        }
+
+        var anyFailed = !batch.readErrors.isEmpty
+        for err in batch.readErrors {
             write(
                 "\(err.path):1:1: error: [verify-unreadable] cannot read source file: \(err.reason)\n",
                 to: .standardError
             )
         }
-        anyFailed = (try emitRequestedArtifacts(contracts: verifiable)) || anyFailed
+        for target in batch.emittedTargets {
+            anyFailed = try emitOrCheck(target.content, at: target.path) || anyFailed
+        }
         var results: [FunctionResult] = []
         var smtFiles: [String: String] = [:]
 
-        for contract in verifiable {
+        for contract in batch.contracts {
             let silTraps: [String]? =
                 if auditSil, let funcs = silByFile[contract.path],
                     let matched = SILParser.find(functionName: contract.name, in: funcs)
@@ -153,8 +226,7 @@ struct Verify: AsyncParsableCommand {
                 } else {
                     nil
                 }
-            do {
-                let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
+            if let unit = contract.unit {
                 smtFiles["\(contract.name).smt2"] = unit.combinedSMT2
                 let (obResults, fnFailed) = try await evaluateObligations(unit.obligations)
                 if fnFailed { anyFailed = true }
@@ -169,7 +241,7 @@ struct Verify: AsyncParsableCommand {
                         error: nil
                     )
                 )
-            } catch {
+            } else {
                 anyFailed = true
                 results.append(
                     FunctionResult(
@@ -179,7 +251,7 @@ struct Verify: AsyncParsableCommand {
                         status: "unsupported",
                         obligations: [],
                         silTraps: silTraps,
-                        error: "\(error)"
+                        error: contract.error
                     )
                 )
             }
@@ -192,36 +264,6 @@ struct Verify: AsyncParsableCommand {
         }
         report(results)
         if anyFailed { throw ExitCode(ExitStatus.findings.rawValue) }
-    }
-
-    private func emitRequestedArtifacts(contracts: [FunctionContract]) throws -> Bool {
-        var targets: [(String, String)] = []
-        if let leanFile = emitLean {
-            targets.append((leanFile, SpecLowering.emitLean(moduleName: moduleName, contracts: contracts)))
-        }
-        if let leanDir = emitLeanProject {
-            for (name, body) in SpecLowering.emitLeanProject(moduleName: moduleName, contracts: contracts).files.sorted(
-                by: { $0.key < $1.key })
-            {
-                targets.append((leanDir + "/" + name, body))
-            }
-        }
-        if let rocqFile = emitRocq {
-            targets.append((rocqFile, SpecLowering.emitRocq(moduleName: moduleName, contracts: contracts)))
-        }
-        if let checksFile = emitChecks {
-            let text = SpecLowering.emitSwiftChecks(
-                moduleImport: moduleName,
-                suiteName: "\(moduleName)ContractChecksTests",
-                contracts: contracts
-            )
-            targets.append((checksFile, text))
-        }
-        var drift = false
-        for (path, content) in targets {
-            drift = try emitOrCheck(content, at: path) || drift
-        }
-        return drift
     }
 
     private func evaluateObligations(_ obligations: [ProofObligation]) async throws -> ([ObligationResult], Bool) {

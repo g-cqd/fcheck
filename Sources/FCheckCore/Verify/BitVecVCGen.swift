@@ -23,9 +23,25 @@ public enum BitVecVCGen {
     }
 
     /// Generates all bit-precise verification obligations for `contract` using `catalog`.
+    /// Runs on the 32 MB stack worker pool so deep operator chains & syntax teardowns never
+    /// overflow a 544 KB Swift Concurrency cooperative task thread (Report #20 §2).
     public static func generate(
         for contract: FunctionContract,
         catalog: VerificationCatalog = VerificationCatalog()
+    ) throws(VCGenError) -> GeneratedUnit {
+        let outcome: Result<GeneratedUnit, VCGenError> = SafeSwiftParser.runOnLargeStack {
+            do throws(VCGenError) {
+                return .success(try generateOnCurrentStack(for: contract, catalog: catalog))
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
+    private static func generateOnCurrentStack(
+        for contract: FunctionContract,
+        catalog: VerificationCatalog
     ) throws(VCGenError) -> GeneratedUnit {
         guard let body = contract.body else {
             throw .unsupported("`\(contract.qualifiedName)` has no function body to verify")
@@ -600,7 +616,10 @@ public enum BitVecVCGen {
     }
 
     static func foldOperators(_ expr: ExprSyntax) -> ExprSyntax {
-        (try? OperatorTable.standardOperators.foldAll(expr).as(ExprSyntax.self)) ?? expr
+        if let seq = expr.as(SequenceExprSyntax.self), seq.elements.count > 8_000 {
+            return expr
+        }
+        return (try? OperatorTable.standardOperators.foldAll(expr).as(ExprSyntax.self)) ?? expr
     }
 
     static func smtIdent(_ name: String) -> String {

@@ -176,6 +176,8 @@ public enum SafeSwiftParser {
 
             // Report #19 §1: only reset `curChain` at top-level declaration keywords when at line
             // start (or after `;`/`}`), NEVER after `.` (so `a.func.func...` never resets `curChain`!).
+            let wasAtStmtBoundary =
+                atLineStart || lastNonSpaceByte == 0x3B || lastNonSpaceByte == 0x7D || lastNonSpaceByte == 0x7B
             if totalDepth == 0 && (atLineStart || lastNonSpaceByte == 0x3B || lastNonSpaceByte == 0x7D)
                 && (matchesKeyword(bytes, at: i, "func") || matchesKeyword(bytes, at: i, "struct")
                     || matchesKeyword(bytes, at: i, "class") || matchesKeyword(bytes, at: i, "enum")
@@ -188,7 +190,8 @@ public enum SafeSwiftParser {
             }
             atLineStart = false
 
-            // Chain operators (`->`, `.`, `?`) and chained keywords (`else if`, `try`, `await`)
+            // Chain operators (`->`, `.`, `?`, `!`) and chained prefix/control keywords
+            // (`else`, `try`, `await`, `repeat`, `consume`, `copy`, non-statement `let`) (Reports #15–#20)
             if b == 0x2D, i + 1 < n, bytes[i + 1] == 0x3E {  // ->
                 curChain += 1
                 if curChain > maxChain { maxChain = curChain }
@@ -203,8 +206,25 @@ public enum SafeSwiftParser {
                 i += 1
                 continue
             }
+            if b == 0x21 {  // ! (postfix force-unwrap / IUO / prefix !, unless !=)
+                angleDepth = 0
+                if i + 1 < n && bytes[i + 1] == 0x3D {
+                    lastNonSpaceByte = 0x3D
+                    i += 2
+                    continue
+                }
+                curChain += 1
+                if curChain > maxChain { maxChain = curChain }
+                lastNonSpaceByte = 0x21
+                i += 1
+                continue
+            }
             if matchesKeyword(bytes, at: i, "try") || matchesKeyword(bytes, at: i, "await")
                 || matchesKeyword(bytes, at: i, "else")
+                || matchesKeyword(bytes, at: i, "repeat")
+                || matchesKeyword(bytes, at: i, "consume")
+                || matchesKeyword(bytes, at: i, "copy")
+                || (!wasAtStmtBoundary && matchesKeyword(bytes, at: i, "let"))
             {
                 curChain += 1
                 if curChain > maxChain { maxChain = curChain }
@@ -278,11 +298,12 @@ public enum SafeSwiftParser {
             case 0x7C, 0x3D, 0x2B, 0x2D, 0x2A, 0x2F, 0x25, 0x21, 0x5E:  // | = + - * / % ! ^
                 angleDepth = 0
             case 0x3C:  // <
+                // Report #20 §2 (`min9-generic_spaced.swift`): count `<` immediately after a type
+                // name/`]`/`)` even when followed by whitespace (`A< A< ... > >`), while still
+                // ignoring spaced `a < b`, `a <= b`, `0..<n`, and `a << 1`!
                 let prevIsTypeEnd = i > 0 && (isIdentByte(bytes[i - 1]) || bytes[i - 1] == 0x5D || bytes[i - 1] == 0x29)
                 let nextByte = (i + 1 < n) ? bytes[i + 1] : 0
-                let nextIsGenericStart =
-                    nextByte != 0 && nextByte != 0x3D && nextByte != 0x3C && nextByte != 0x20
-                    && nextByte != 0x09 && nextByte != 0x0A && nextByte != 0x0D
+                let nextIsGenericStart = nextByte != 0 && nextByte != 0x3D && nextByte != 0x3C
                 if prevIsTypeEnd && nextIsGenericStart {
                     angleDepth += 1
                     if angleDepth > maxAngle { maxAngle = angleDepth }
