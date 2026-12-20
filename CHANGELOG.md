@@ -3,6 +3,7 @@
 Release history for `fcheck`. Each release has a structured note in [`release-notes/`](release-notes/),
 which is also the body of its GitHub release.
 
+- [`v0.12.21`](release-notes/v0.12.21.md) (2026-12-20) — Non-recursive, linear-time any-depth `DeepEngine` fallback (`fcheck verify --engine auto|deep|swiftsyntax`), `SafeSwiftParser` raw-string/unterminated-string hardening, corpus-wide F20 shadow propagation, `AemiFormal 1.1.20` and `Contracts 0.2.8` pins, and security advisory for users upgrading from `fcheck <= 0.11.4` / `AemiFormal <= 1.0.3`.
 - [`v0.7.4`](release-notes/v0.7.4.md) (2026-12-04) — `fcheck proofs` runs `lake` bounded, with a scrubbed environment, against a pinned Lean; whole-job limits (exit 75); paths and the proofs configuration stay inside the project; the Linux archive ships no ICU.
 - [`v0.7.3`](release-notes/v0.7.3.md) (2026-12-01) — Refreshes `THIRD_PARTY_LICENSES.md` and pins `AnalyzerKit` `v0.8.3`.
 - [`v0.7.2`](release-notes/v0.7.2.md) (2026-12-01) — Opt-in Apalache Snowcat `--apalache-types`; `AnalyzerKit` `v0.8.2` (`87ebb49`).
