@@ -270,7 +270,7 @@ extension BitVecVCGen.Builder {
     ) throws(VCGenError) -> BitVecVCGen.TypedTerm {
         let callee = call.calledExpression.trimmedDescription
         let args = Array(call.arguments)
-        if callee == "old", let first = args.first?.expression {
+        if ctx.inSpecClause, callee == "old", let first = args.first?.expression {
             let key = first.trimmedDescription
             // G2 (`a1_old_leak`): resolve `old(...)` strictly from `ctx.oldEnv` (callee's own pre-call
             // state at call sites, caller's `initialValues` at top-level) — NEVER leak caller state!
@@ -279,7 +279,7 @@ extension BitVecVCGen.Builder {
             }
             return initial
         }
-        if callee == "implies", args.count == 2 {
+        if ctx.inSpecClause, callee == "implies", args.count == 2 {
             let lhs = try lower(args[0].expression, in: ctx, expectedType: .bool)
             let rhs = try lower(
                 args[1].expression,
@@ -494,17 +494,18 @@ extension BitVecVCGen.Builder {
                 postCallEnv[param.name] = argVal
             }
         }
-        let calleePreCtx = ctx.withCalleeScope(
+        let calleePreSpecCtx = ctx.withCalleeScope(
             env: preCallEnv,
             oldEnv: preCallEnv,
             enclosingType: callee.enclosingType,
             checkTraps: false,
-            stepCall: true
+            stepCall: true,
+            inSpecClause: true
         )
         // F07: ALWAYS verify callee `requires:` preconditions regardless of caller `effects: .mayTrap`!
         for req in callee.requires {
             let reqExpr = try BitVecVCGen.parseExpression(req, context: "callee requires")
-            let cond = try lower(reqExpr, in: calleePreCtx, expectedType: .bool)
+            let cond = try lower(reqExpr, in: calleePreSpecCtx, expectedType: .bool)
             checks.append(
                 .init(
                     kind: .precondition,
@@ -521,7 +522,15 @@ extension BitVecVCGen.Builder {
         if callee.isPure, callee.memberKind != .mutatingMethod, !callee.parameters.contains(where: \.isInout),
             let body = callee.body, let pureExpr = singleReturnExpr(in: body)
         {
-            return try lower(pureExpr, in: calleePreCtx, expectedType: calleeRet)
+            let pureBodyCtx = ctx.withCalleeScope(
+                env: preCallEnv,
+                oldEnv: preCallEnv,
+                enclosingType: callee.enclosingType,
+                checkTraps: false,
+                stepCall: true,
+                inSpecClause: false
+            )
+            return try lower(pureExpr, in: pureBodyCtx, expectedType: calleeRet)
         }
         let fresh = freshConst(prefix: "call_\(callee.name)", type: calleeRet)
         postCallEnv["result"] = fresh
@@ -530,7 +539,8 @@ extension BitVecVCGen.Builder {
             oldEnv: preCallEnv,
             enclosingType: callee.enclosingType,
             checkTraps: false,
-            stepCall: true
+            stepCall: true,
+            inSpecClause: true
         )
         // F19 & G2: evaluate callee `ensures` against post-call `inout` terms & callee-scoped `old(...)`!
         for ens in callee.ensures {

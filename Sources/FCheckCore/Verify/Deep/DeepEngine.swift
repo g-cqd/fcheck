@@ -23,6 +23,11 @@ extension DeepEngine {
         "min max precondition assert old Void Array Span MutableSpan InlineArray".split(separator: " ").map(String.init)
     )
 
+    private static let stmtBoundaryKeywords: Set<String> = Set(
+        "let var func struct class enum actor protocol extension typealias associatedtype return if guard while for switch"
+            .split(separator: " ").map(String.init)
+    )
+
     private static func isCorpusBuiltin(_ name: String) -> Bool {
         isRelevantShadow(name) || extraCorpusBuiltins.contains(name)
     }
@@ -226,6 +231,61 @@ public enum DeepEngine {
                         )
                         scanGenericClause(from: i + 2)
                     }
+                } else if word == "let" || word == "var" {
+                    var j = i + 1
+                    while j < n {
+                        if lexed.tokens[j].kind == .ident {
+                            let clean = stripBackticks(lexed.text(j))
+                            if isCorpusBuiltin(clean) { shadows.insert(clean) }
+                            j += 1
+                        } else if lexed.isPunct(j, 0x28) {
+                            var pdepth = 0
+                            while j < n {
+                                if lexed.isPunct(j, 0x28) {
+                                    pdepth += 1
+                                } else if lexed.isPunct(j, 0x29) {
+                                    pdepth -= 1
+                                    if pdepth <= 0 { j += 1; break }
+                                } else if lexed.tokens[j].kind == .ident {
+                                    let clean = stripBackticks(lexed.text(j))
+                                    if isCorpusBuiltin(clean) { shadows.insert(clean) }
+                                }
+                                j += 1
+                            }
+                        } else {
+                            break
+                        }
+                        // Skip optional `: Type` and `= initExpr` across balanced brackets to handle `, nextBinding`.
+                        var bdepth = 0
+                        var sawComma = false
+                        while j < n {
+                            let tok = lexed.tokens[j]
+                            if tok.kind == .punct {
+                                let ch = lexed.bytes[tok.start]
+                                if ch == 0x28 || ch == 0x5B || ch == 0x7B {
+                                    bdepth += 1
+                                } else if ch == 0x29 || ch == 0x5D || ch == 0x7D {
+                                    if bdepth == 0 { break }
+                                    bdepth -= 1
+                                } else if bdepth == 0, ch == 0x2C {
+                                    sawComma = true
+                                    j += 1
+                                    break
+                                } else if bdepth == 0, ch == 0x3B || ch == 0x40 {
+                                    break
+                                }
+                            } else if bdepth == 0, tok.kind == .ident,
+                                Self.stmtBoundaryKeywords.contains(lexed.text(j))
+                            {
+                                break
+                            }
+                            j += 1
+                        }
+                        if !sawComma { break }
+                    }
+                } else if word == "case", lexed.tokens[i + 1].kind == .ident {
+                    let clean = stripBackticks(lexed.text(i + 1))
+                    if isCorpusBuiltin(clean) { shadows.insert(clean) }
                 } else if operatorFixity.contains(word), i + 2 < n, lexed.isIdent(i + 1, "operator"),
                     lexed.tokens[i + 2].kind == .op
                 {
@@ -416,7 +476,7 @@ public enum DeepEngine {
         let qualified = (scope + ["\(name)(\(labels))"]).joined(separator: ".")
         _ = modifiers
         do throws(VCGenError) {
-            let body = try DeepExprParser.parse(lexed, from: sig.bodyLo, to: sig.bodyHi)
+            let body = try DeepExprParser.parse(lexed, from: sig.bodyLo, to: sig.bodyHi, allowSpecBuiltins: false)
             let unit = try makeUnit(
                 name: name,
                 qualified: qualified,
@@ -528,7 +588,7 @@ public enum DeepEngine {
         guard !lexed.malformed, !lexed.tokens.isEmpty else {
             throw .unsupported("malformed clause `\(clause.prefix(60))`")
         }
-        return try DeepExprParser.parse(lexed, from: 0, to: lexed.tokens.count)
+        return try DeepExprParser.parse(lexed, from: 0, to: lexed.tokens.count, allowSpecBuiltins: true)
     }
 
     private static func shorten(_ text: String) -> String {

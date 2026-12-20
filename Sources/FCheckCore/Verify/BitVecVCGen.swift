@@ -108,7 +108,8 @@ public enum BitVecVCGen {
                     oldEnv: builder.initialValues,
                     enclosingType: contract.enclosingType,
                     pathCond: smtAnd(structuralAssumptions + preconditionTerms),
-                    checkTraps: false
+                    checkTraps: false,
+                    inSpecClause: true
                 )
             )
             guard term.type == .bool else { throw .unsupported("`requires` clause `\(req)` must have type Bool") }
@@ -333,7 +334,8 @@ public enum BitVecVCGen {
                         oldEnv: builder.initialValues,
                         enclosingType: builder.contract.enclosingType,
                         pathCond: state.pathCond,
-                        checkTraps: true
+                        checkTraps: true,
+                        inSpecClause: true
                     )
                 )
                 guard term.type == .bool else { throw .unsupported("\(label) `\(clause)` must have type Bool") }
@@ -383,6 +385,9 @@ public enum BitVecVCGen {
         var callDepth: Int = 0
         /// True ONLY at the top level of a statement / assignment RHS / return expr (RT-FV5).
         var allowSideEffectingCall: Bool = false
+        /// True ONLY while lowering specification predicates (`requires`, `ensures`, `@Invariant`,
+        /// `#proofAssert`, `#loopInvariant`) — never inside Swift function bodies (RT-18.2).
+        var inSpecClause: Bool = false
 
         func nested(
             pathCond: String? = nil,
@@ -397,7 +402,8 @@ public enum BitVecVCGen {
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
                 callDepth: callDepth,
-                allowSideEffectingCall: allowSideEffectingCall
+                allowSideEffectingCall: allowSideEffectingCall,
+                inSpecClause: inSpecClause
             )
         }
 
@@ -406,7 +412,8 @@ public enum BitVecVCGen {
             oldEnv newOldEnv: [String: TypedTerm],
             enclosingType newEnclosing: String?,
             checkTraps: Bool? = nil,
-            stepCall: Bool = false
+            stepCall: Bool = false,
+            inSpecClause: Bool = false
         ) -> LowerContext {
             LowerContext(
                 env: newEnv,
@@ -416,7 +423,8 @@ public enum BitVecVCGen {
                 checkTraps: checkTraps ?? self.checkTraps,
                 depth: depth + 1,
                 callDepth: stepCall ? callDepth + 1 : callDepth,
-                allowSideEffectingCall: false
+                allowSideEffectingCall: false,
+                inSpecClause: inSpecClause
             )
         }
     }

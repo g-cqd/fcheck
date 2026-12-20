@@ -116,7 +116,8 @@ extension BitVecVCGen.Builder {
         for state: BitVecVCGen.ExecState,
         checkTraps: Bool? = nil,
         depth: Int,
-        allowSideEffectingCall: Bool = false
+        allowSideEffectingCall: Bool = false,
+        inSpecClause: Bool = false
     ) -> BitVecVCGen.LowerContext {
         .init(
             env: state.env,
@@ -125,7 +126,8 @@ extension BitVecVCGen.Builder {
             pathCond: state.pathCond,
             checkTraps: checkTraps ?? !mayTrap,
             depth: depth,
-            allowSideEffectingCall: allowSideEffectingCall
+            allowSideEffectingCall: allowSideEffectingCall,
+            inSpecClause: inSpecClause
         )
     }
 
@@ -276,7 +278,7 @@ extension BitVecVCGen.Builder {
                 first,
                 kind: .proofAssert,
                 description: "`#proofAssert(\(first.trimmedDescription))` holds",
-                in: ctx(for: state, checkTraps: false, depth: depth + 1),
+                in: ctx(for: state, checkTraps: false, depth: depth + 1, inSpecClause: true),
                 context: "#proofAssert"
             )
             var next = state

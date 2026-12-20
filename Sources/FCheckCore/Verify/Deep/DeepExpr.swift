@@ -130,7 +130,12 @@ enum DeepExprParser {
 
     /// Parses `tokens[lo..<hi]` of `lexed` into an arena; returns the arena (its last node is the root).
     // swiftlint:disable:next cyclomatic_complexity function_body_length
-    static func parse(_ lexed: DeepLexed, from lo: Int, to hi: Int) throws(VCGenError) -> DeepArena {
+    static func parse(
+        _ lexed: DeepLexed,
+        from lo: Int,
+        to hi: Int,
+        allowSpecBuiltins: Bool = false
+    ) throws(VCGenError) -> DeepArena {
         var arena = DeepArena()
         var operands: [Int] = []
         var pending: [Pending] = []
@@ -183,7 +188,9 @@ enum DeepExprParser {
                         operands.append(arena.add(.boolLit, text: text))
                         expectOperand = false
                     } else if i + 1 < hi, lexed.isPunct(i + 1, 0x28) {
-                        guard clean == "implies" else { throw .unsupported("call to `\(clean)` is unsupported") }
+                        guard allowSpecBuiltins, clean == "implies" else {
+                            throw .unsupported("call to `\(clean)` is unsupported")
+                        }
                         pending.append(.call(name: clean, args: 0))
                         i += 1  // consume the `(`
                     } else if typeNames.contains(clean), i + 2 < hi, lexed.isPunct(i + 1, 0x2E) {

@@ -192,6 +192,35 @@ public struct SpecScan: Sendable {
             }
         }
 
+        override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+            let currentScope = scope.isEmpty ? nil : scope.joined(separator: ".")
+            for binding in node.bindings {
+                for rawName in collectPatternIdentifiers(binding.pattern) {
+                    let clean = stripBackticks(rawName)
+                    if Self.trackedBuiltinNames.contains(clean) {
+                        if let currentScope {
+                            shadowedBuiltinsByScope[currentScope, default: []].insert(clean)
+                        } else {
+                            shadowedBuiltins.insert(clean)
+                        }
+                    }
+                }
+            }
+            return .skipChildren
+        }
+
+        override func visit(_ node: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
+            let clean = stripBackticks(node.name.text)
+            if Self.trackedBuiltinNames.contains(clean) {
+                if let currentScope = scope.isEmpty ? nil : scope.joined(separator: ".") {
+                    shadowedBuiltinsByScope[currentScope, default: []].insert(clean)
+                } else {
+                    shadowedBuiltins.insert(clean)
+                }
+            }
+            return .skipChildren
+        }
+
         override func visit(_ node: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind {
             let name = stripBackticks(node.name.text)
             typeAliasNames.insert(name)
@@ -739,6 +768,21 @@ private func extractCommentSpec(from trivia: Trivia) -> CommentSpec {
         }
     }
     return spec
+}
+
+private func collectPatternIdentifiers(_ root: PatternSyntax) -> [String] {
+    var names: [String] = []
+    var stack: [PatternSyntax] = [root]
+    while let pat = stack.popLast() {
+        if let id = pat.as(IdentifierPatternSyntax.self) {
+            names.append(id.identifier.text)
+        } else if let tuple = pat.as(TuplePatternSyntax.self) {
+            for elem in tuple.elements { stack.append(elem.pattern) }
+        } else if let vb = pat.as(ValueBindingPatternSyntax.self) {
+            stack.append(vb.pattern)
+        }
+    }
+    return names
 }
 
 private func stripBackticks(_ text: String) -> String {

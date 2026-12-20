@@ -3,6 +3,7 @@
 Release history for `fcheck`. Each release has a structured note in [`release-notes/`](release-notes/),
 which is also the body of its GitHub release.
 
+- [`v0.12.23`](release-notes/v0.12.23.md) (2026-12-20) — Closes Report #29 (RT-18.1–RT-18.2): detects `let`/`var`/`case` closure & tuple-pattern shadowing of built-ins in `SpecScan` & `DeepEngine`, and restricts `implies(...)`/`old(...)` strictly to specification clauses (never Swift function bodies).
 - [`v0.12.22`](release-notes/v0.12.22.md) (2026-12-20) — Closes Report #28 (RT-17.1–RT-17.5): `associatedtype` & generic type-parameter shadowing in `SpecScan` & `DeepEngine`, cross-file deep-routed built-in & callable shadow propagation, backticked `@Spec`/`@Invariant` attribute handling, and `SafeSwiftParser` interpolation stack preservation (fixes raw/multiline interpolation `SIGBUS`).
 - [`v0.12.21`](release-notes/v0.12.21.md) (2026-12-20) — Non-recursive, linear-time any-depth `DeepEngine` fallback (`fcheck verify --engine auto|deep|swiftsyntax`), `SafeSwiftParser` raw-string/unterminated-string hardening, corpus-wide F20 shadow propagation, `AemiFormal 1.1.20` and `Contracts 0.2.8` pins, and security advisory for users upgrading from `fcheck <= 0.11.4` / `AemiFormal <= 1.0.3`.
 - [`v0.7.4`](release-notes/v0.7.4.md) (2026-12-04) — `fcheck proofs` runs `lake` bounded, with a scrubbed environment, against a pinned Lean; whole-job limits (exit 75); paths and the proofs configuration stay inside the project; the Linux archive ships no ICU.

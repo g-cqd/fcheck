@@ -354,4 +354,48 @@ struct DeepEngineTests {
             Issue.record("SafeSwiftParser must reject 5k brackets after multiline string with empty interpolation")
         }
     }
+
+    @Test("RT-18.1 & RT-18.2: let/var closure shadowing and rejecting spec-only implies/old in function bodies")
+    func round18Regressions() throws {
+        // RT-18.1: let/var closure shadowing (single binding & tuple destructuring) in SpecScan & DeepEngine
+        let letMinSrc = """
+            let min: (Int, Int) -> Int = { a, b in a > b ? a : b }
+            @Spec(ensures: "result <= a && result <= b")
+            func c18(_ a: Int, _ b: Int) -> Int { return min(a, b) }
+            """
+        let letMinScan = SpecScan(path: "letmin.swift", source: Parser.parse(source: letMinSrc))
+        let letMinCatalog = SpecScan.catalog(from: [letMinScan])
+        #expect(letMinCatalog.shadowedBuiltins.contains("min"))
+        for c in letMinCatalog.contracts where c.hasExplicitSpec {
+            #expect(throws: VCGenError.self) {
+                _ = try BitVecVCGen.generate(for: c, catalog: letMinCatalog)
+            }
+        }
+
+        let tupleShadowDeep =
+            "let (min, max): ((Int, Int) -> Int, (Int, Int) -> Int) = ({ $0 }, { $1 })\nlet _p = "
+            + String(repeating: "(", count: 250) + "0" + String(repeating: ")", count: 250) + "\n"
+        let tupleShadows = DeepEngine.scanCorpusShadows(in: tupleShadowDeep)
+        #expect(tupleShadows.shadowedBuiltins.contains("min"))
+        #expect(tupleShadows.shadowedBuiltins.contains("max"))
+
+        // RT-18.2: implies(...) and old(...) are spec-clause-only, NEVER valid in Swift function bodies
+        let bodyImpliesSrc = """
+            @Spec(requires: "a == false", ensures: "result == true")
+            func badImplies(_ a: Bool, _ b: Bool) -> Bool {
+                return implies(a, b)
+            }
+            """
+        let deepBodyImplies = Self.verifyDeep(bodyImpliesSrc)
+        #expect(deepBodyImplies.proved == 0)
+        #expect(deepBodyImplies.failed == 1)
+
+        let bvScan = SpecScan(path: "imp.swift", source: Parser.parse(source: bodyImpliesSrc))
+        let bvCatalog = SpecScan.catalog(from: [bvScan])
+        for c in bvCatalog.contracts where c.hasExplicitSpec {
+            #expect(throws: VCGenError.self) {
+                _ = try BitVecVCGen.generate(for: c, catalog: bvCatalog)
+            }
+        }
+    }
 }

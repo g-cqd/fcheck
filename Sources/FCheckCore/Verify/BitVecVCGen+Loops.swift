@@ -36,7 +36,8 @@ extension BitVecVCGen.Builder {
                 enclosingType: contract.enclosingType,
                 pathCond: state.pathCond,
                 checkTraps: false,
-                depth: depth + 1
+                depth: depth + 1,
+                inSpecClause: true
             ),
             context: "#loopInvariant"
         )
@@ -69,7 +70,8 @@ extension BitVecVCGen.Builder {
                 enclosingType: contract.enclosingType,
                 pathCond: "true",
                 checkTraps: false,
-                depth: depth + 1
+                depth: depth + 1,
+                inSpecClause: true
             ),
             context: "#loopInvariant"
         )
@@ -115,7 +117,8 @@ extension BitVecVCGen.Builder {
                 enclosingType: contract.enclosingType,
                 pathCond: exit.pathCond,
                 checkTraps: false,
-                depth: depth + 1
+                depth: depth + 1,
+                inSpecClause: true
             )
             let nextInv = try lowerBoolCondition(invExpr, in: exitCtx, context: "#loopInvariant")
             checks.append(
