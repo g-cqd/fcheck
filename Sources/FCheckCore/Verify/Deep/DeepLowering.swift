@@ -260,11 +260,12 @@ struct DeepLowering {
                 guards[arena.a[i]] = g
                 guards[arena.b[i]] = define("Bool", "(and \(g) \(c))")
                 guards[arena.c[i]] = define("Bool", "(and \(g) (not \(c)))")
-            case .binary where arena.op[i].isLogical:
+            case .binary where arena.op[i].isLogical, .implies:
                 let l = term[arena.a[i]]
+                let rhsCond = arena.kind[i] == .binary && arena.op[i] == .or ? "(not \(l))" : l
                 guards[arena.a[i]] = g
-                guards[arena.b[i]] = define("Bool", arena.op[i] == .and ? "(and \(g) \(l))" : "(and \(g) (not \(l)))")
-            case .neg, .bitNot, .not, .implies, .binary:
+                guards[arena.b[i]] = define("Bool", "(and \(g) \(rhsCond))")
+            case .neg, .bitNot, .not, .binary:
                 guards[arena.a[i]] = g
                 if arena.b[i] >= 0 { guards[arena.b[i]] = g }
             default: break

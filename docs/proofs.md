@@ -135,8 +135,9 @@ contiguous buffers (`Span<T>`, `MutableSpan<T>`, `[T]`, `InlineArray<N, T>`), lo
 
 | Option | What it does |
 | --- | --- |
-| `--solver <name>` | SMT solver command on `PATH` (default: `z3`). |
+| `--solver <name>` | SMT solver (`aemiformal` in-process default, or external command on `PATH` such as `z3` or `cvc5`). |
 | `--timeout-seconds <n>` | Per-obligation solver timeout in seconds (default: `30`). |
+| `--engine <engine>` | Verification parser/lowering engine: `auto` (default: `swift-syntax`, falling back to the non-recursive linear-time deep engine for files beyond `swift-syntax` safe depth limits), `deep` (only the non-recursive deep engine for single-expression integer/Bool `@Spec` functions), or `swiftsyntax` (no fallback). |
 | `--no-solve` | Generate obligations and `--emit-*` outputs without invoking the SMT solver. |
 | `--emit-smt2 <dir>` | Write one combined `.smt2` file per verified function to `<dir>`. |
 | `--emit-lean <file>` | Write a span-free Lean 4 module to `<file>`. |

@@ -50,11 +50,11 @@ public struct SpecScan: Sendable {
     }
 
     /// Combines scanned results from multiple files into a corpus-wide ``VerificationCatalog``.
-    public static func catalog(from scans: [SpecScan]) -> VerificationCatalog {
+    public static func catalog(from scans: [SpecScan], extraShadowedBuiltins: Set<String> = []) -> VerificationCatalog {
         let structs = scans.flatMap(\.structs)
         let invariantStructNames = Set(structs.filter { !$0.invariants.isEmpty }.map(\.name))
         let contracts = resolveStructTypes(scans.flatMap(\.contracts), known: Set(structs.map(\.name)))
-        var shadowed: Set<String> = []
+        var shadowed: Set<String> = extraShadowedBuiltins
         var shadowedByScope: [String: Set<String>] = [:]
         var unannotated: [UnannotatedCallable] = []
         var protoMembers: Set<String> = []

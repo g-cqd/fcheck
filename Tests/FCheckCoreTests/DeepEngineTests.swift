@@ -1,0 +1,271 @@
+import FCheckCore
+import Foundation
+import SwiftParser
+import Testing
+
+@Suite("DeepEngine Non-Recursive Linear-Time Verification")
+struct DeepEngineTests {
+    private static func verifyDeep(
+        _ source: String,
+        extraShadows: Set<String> = []
+    ) -> (proved: Int, failed: Int, errors: [String]) {
+        let reports = DeepEngine.contractsForCLI(in: source, extraShadows: extraShadows)
+        var proved = 0
+        var failed = 0
+        var errors: [String] = []
+        for report in reports {
+            guard let unit = report.unit else {
+                failed += 1
+                errors.append("\(report.qualifiedName): \(report.error ?? "unsupported")")
+                continue
+            }
+            var allOk = true
+            for ob in unit.obligations {
+                let out = AemiFormalEngine.checkSMT(source: ob.smt2)
+                let verdict = out.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                if verdict != ob.expected {
+                    allOk = false
+                    errors.append(
+                        "\(report.qualifiedName) [\(ob.kind.rawValue)]: expected \(ob.expected), got \(verdict)"
+                    )
+                }
+            }
+            if allOk { proved += 1 } else { failed += 1 }
+        }
+        return (proved, failed, errors)
+    }
+
+    @Test("verifies 100,000 nested parentheses in body and ensures without recursion (both true and false)")
+    func hundredThousandParens() {
+        let depth = 100_000
+        let open = String(repeating: "(", count: depth)
+        let close = String(repeating: ")", count: depth)
+
+        let trueSrc = """
+            @Spec(requires: "a >= 0 && a <= 1000", ensures: "result == \(open)a + 1\(close)")
+            func deepTrue(_ a: Int64) -> Int64 {
+                return \(open)a + 1\(close)
+            }
+            """
+        let ok = Self.verifyDeep(trueSrc)
+        #expect(ok.proved == 1)
+        #expect(ok.failed == 0)
+        #expect(ok.errors.isEmpty)
+
+        let falseSrc = """
+            @Spec(requires: "a >= 0 && a <= 1000", ensures: "result == \(open)a + 2\(close)")
+            func deepFalse(_ a: Int64) -> Int64 {
+                return \(open)a + 1\(close)
+            }
+            """
+        let bad = Self.verifyDeep(falseSrc)
+        #expect(bad.proved == 0)
+        #expect(bad.failed == 1)
+        #expect(bad.errors.contains { $0.contains("[postcondition]") })
+    }
+
+    @Test("verifies long wrapping and checked operator chains via flat binary-chained SMT definitions")
+    func longOperatorChains() {
+        let wrapChain = "a" + String(repeating: " &+ 0", count: 5_000)
+        let wrapSrc = """
+            @Spec(ensures: "result == a")
+            func wrapChain(_ a: Int32) -> Int32 {
+                return \(wrapChain)
+            }
+            """
+        let wrapRes = Self.verifyDeep(wrapSrc)
+        #expect(wrapRes.proved == 1)
+        #expect(wrapRes.failed == 0)
+
+        let checkedChain = "a" + String(repeating: " + 0", count: 500)
+        let checkedSrc = """
+            @Spec(ensures: "result == a")
+            func checkedChain(_ a: Int32) -> Int32 {
+                return \(checkedChain)
+            }
+            """
+        let checkedRes = Self.verifyDeep(checkedSrc)
+        #expect(checkedRes.proved == 1)
+        #expect(checkedRes.failed == 0)
+    }
+
+    @Test("raw string ending in backslash does not swallow following @Spec declaration or bypass SafeSwiftParser")
+    func rawStringTrailingBackslash() {
+        let src = #"""
+            let s = #"\"#
+            @Spec(ensures: "false")
+            func evil() -> Int { 0 }
+            let t = #"\"#
+            """#
+        let res = Self.verifyDeep(src)
+        #expect(res.proved == 0)
+        #expect(res.failed == 1)
+        #expect(res.errors.contains { $0.contains("evil") })
+
+        // Ensure SafeSwiftParser does not stay in `inString` past `#"\"#` and pass 100k parens to SwiftParser.
+        let deepBypass =
+            "let s = #\"\\\"#\n@Spec(ensures: \"false\")\nfunc evil() -> Int { "
+            + String(repeating: "(", count: 100_000) + "0" + String(repeating: ")", count: 100_000)
+            + " }\nlet t = #\"\\\"#\n"
+        if case .parsed = SafeSwiftParser.parse(source: deepBypass, rejectSyntaxErrors: true) {
+            Issue.record("SafeSwiftParser must reject 100k nested parens after raw string ending in backslash")
+        }
+        // Ensure SafeSwiftParser does not stay in `inString` past an unterminated single-line string.
+        let untermBypass =
+            "let s = \"unterminated\nlet x = "
+            + String(repeating: "(", count: 100_000) + "0" + String(repeating: ")", count: 100_000) + "\n"
+        if case .parsed = SafeSwiftParser.parse(source: untermBypass, rejectSyntaxErrors: true) {
+            Issue.record("SafeSwiftParser must reject 100k nested parens after unterminated single-line string")
+        }
+        let deepRes = Self.verifyDeep(deepBypass)
+        #expect(deepRes.proved == 0)
+        #expect(deepRes.failed == 1)
+        #expect(deepRes.errors.contains { $0.contains("evil") })
+    }
+
+    @Test("F20: refuses verification when corpus shadows primitive types, operators, or implies")
+    func f20ShadowingRefused() {
+        let aliasSrc = """
+            typealias Int32 = Int8
+            @Spec(requires: "x == 100", ensures: "result == 200")
+            func shadow(_ x: Int32) -> Int32 {
+                return x &+ 100
+            }
+            """
+        let aliasRes = Self.verifyDeep(aliasSrc)
+        #expect(aliasRes.proved == 0)
+        #expect(aliasRes.failed == 1)
+        #expect(aliasRes.errors.contains { $0.contains("Int32") })
+
+        let opSrc = """
+            func + (_ a: Int, _ b: Int) -> Int { a &- b }
+            @Spec(requires: "a == 2 && b == 3", ensures: "result == 5")
+            func plusShadow(_ a: Int, _ b: Int) -> Int {
+                return a + b
+            }
+            """
+        let opRes = Self.verifyDeep(opSrc)
+        #expect(opRes.proved == 0)
+        #expect(opRes.failed == 1)
+        #expect(opRes.errors.contains { $0.contains("+") })
+
+        let impSrc = """
+            func implies(_ a: Bool, _ b: Bool) -> Bool { false }
+            @Spec(ensures: "implies(false, false)")
+            func impShadow() -> Int { 0 }
+            """
+        let impRes = Self.verifyDeep(impSrc)
+        #expect(impRes.proved == 0)
+        #expect(impRes.failed == 1)
+        #expect(impRes.errors.contains { $0.contains("implies") })
+
+        // Cross-file shadow passed via `extraShadows`
+        let cleanSrc = """
+            @Spec(requires: "x == 100", ensures: "result == 200")
+            func clean(_ x: Int32) -> Int32 {
+                return x &+ 100
+            }
+            """
+        let crossRes = Self.verifyDeep(cleanSrc, extraShadows: ["Int32"])
+        #expect(crossRes.proved == 0)
+        #expect(crossRes.failed == 1)
+
+        // Reverse direction: deep-file shadow propagates into SpecScan.catalog
+        let shadows = DeepEngine.scanShadows(in: aliasSrc)
+        #expect(shadows.contains("Int32"))
+        let scan = SpecScan(path: "clean.swift", source: Parser.parse(source: cleanSrc))
+        let catalog = SpecScan.catalog(from: [scan], extraShadowedBuiltins: shadows)
+        #expect(catalog.shadowedBuiltins.contains("Int32"))
+    }
+
+    @Test("refuses duplicate @Spec attributes, @Invariant, @fc:spec comments, and malformed inputs")
+    func failClosedConstructs() {
+        let dupSpec = """
+            @Spec(requires: "a > 0", ensures: "result > 0")
+            @Spec(requires: "a < 0", ensures: "result > 0")
+            func dup(_ a: Int32) -> Int32 { return a }
+            """
+        let dupRes = Self.verifyDeep(dupSpec)
+        #expect(dupRes.proved == 0)
+        #expect(dupRes.failed == 1)
+        #expect(dupRes.errors.contains { $0.contains("multiple `@Spec`") })
+
+        let invSrc = """
+            @Invariant("x >= 0")
+            struct S { var x: Int }
+            """
+        let invRes = Self.verifyDeep(invSrc)
+        #expect(invRes.proved == 0)
+        #expect(invRes.failed == 1)
+        #expect(invRes.errors.contains { $0.contains("@Invariant") })
+
+        let commentSpec = """
+            // @fc:spec ensures: result == 0
+            func f() -> Int { 1 }
+            """
+        let commentRes = Self.verifyDeep(commentSpec)
+        #expect(commentRes.proved == 0)
+        #expect(commentRes.failed == 1)
+
+        let unbalanced = """
+            @Spec(ensures: "result == 0")
+            func f() -> Int { ((0) }
+            """
+        let unbalRes = Self.verifyDeep(unbalanced)
+        #expect(unbalRes.proved == 0)
+        #expect(unbalRes.failed == 1)
+
+        let chainedCmp = """
+            @Spec(ensures: "result == true")
+            func f(_ a: Int, _ b: Int, _ c: Int) -> Bool { a < b < c }
+            """
+        let cmpRes = Self.verifyDeep(chainedCmp)
+        #expect(cmpRes.proved == 0)
+        #expect(cmpRes.failed == 1)
+    }
+
+    @Test("semantics match BitVecVCGen: implies guard, short-circuit, ternary, shifts, and MIN / -1")
+    func semanticsAndEquivalence() throws {
+        let src = """
+            @Spec(ensures: "implies(b != 0 && !(a == Int32.min && b == -1), a / b == a / b)")
+            func impliesGuard(_ a: Int32, _ b: Int32) -> Int32 {
+                return 0
+            }
+
+            @Spec(ensures: "result == (b != 0 && !(a == Int32.min && b == -1) ? a / b : 0)")
+            func safeDivTernary(_ a: Int32, _ b: Int32) -> Int32 {
+                return b != 0 && !(a == Int32.min && b == -1) ? a / b : 0
+            }
+
+            @Spec(requires: "b != 0", ensures: "result == a / b")
+            func unsafeDivMin(_ a: Int32, _ b: Int32) -> Int32 {
+                return a / b
+            }
+
+            @Spec(requires: "s >= 0 && s < 8", ensures: "result == (a &<< s)")
+            func smartEqualsMask(_ a: UInt8, _ s: UInt8) -> UInt8 {
+                return a << s
+            }
+            """
+        let deepRes = Self.verifyDeep(src)
+        #expect(deepRes.proved == 3)
+        #expect(deepRes.failed == 1)
+        #expect(deepRes.errors.contains { $0.contains("unsafeDivMin") && $0.contains("[trap-freedom]") })
+
+        // Confirm identical verdict counts against BitVecVCGen
+        let scan = SpecScan(path: "equiv.swift", source: Parser.parse(source: src))
+        let catalog = SpecScan.catalog(from: [scan])
+        var bvProved = 0
+        var bvFailed = 0
+        for contract in catalog.contracts where contract.hasExplicitSpec {
+            let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
+            let ok = unit.obligations.allSatisfy { ob in
+                AemiFormalEngine.checkSMT(source: ob.smt2).output
+                    .trimmingCharacters(in: .whitespacesAndNewlines) == ob.expected
+            }
+            if ok { bvProved += 1 } else { bvFailed += 1 }
+        }
+        #expect(bvProved == deepRes.proved)
+        #expect(bvFailed == deepRes.failed)
+    }
+}

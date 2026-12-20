@@ -62,6 +62,7 @@ fcheck is one of a family of analyzers with the same options and reports: [arcle
 ## Soundness & TCB Scope
 
 - `fcheck verify` checks Swift `@Spec` / `@Invariant` contracts over bit-precise `QF_BV` / `QF_ABV` SMT-LIB 2 (via in-process `AemiFormal` or external Z3/CVC5), enforcing lexical scopes, callee preconditions even under `.mayTrap`, mutating/inout havoc, `@Invariant` encapsulation, `assert` obligations, loop target havoc, termination `decreases:` on total functions, and scope-aware symbol resolution without silently skipping unreadable/oversized files.
+- For files that exceed `swift-syntax`'s safe nesting/chain limits (or when `--engine deep` is selected), `fcheck verify` uses an iterative, non-recursive linear-time `DeepEngine` (`DeepLexer` → shunting-yard `DeepExprParser` over a flat arena → depth-1 `define-fun` SMT lowering) that verifies single-expression integer/Bool `@Spec` functions at arbitrary parenthesis/expression depth in O(N) time and fails closed on constructs outside that subset or when corpus-wide shadowing is present.
 - `fcheck proofs --verify-smt` requires an `unsat` safety obligation and a `sat` non-vacuity witness; `--strict` fails non-zero whenever a receipt is `.tainted` (e.g. syntax-only Rocq or unexecuted TLA+).
 - `fcheck tla --symbolic` exits non-zero unless the invariant is proved (not merely bounded-safe or inconclusive).
 

@@ -113,21 +113,34 @@ public enum SafeSwiftParser {
             if inString {
                 if b == 0x5C {
                     var h = 0
-                    while i + 1 + h < n && bytes[i + 1 + h] == 0x23 { h += 1 }
-                    if h == stringHashes, i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
-                        inString = false
-                        interpBraceStack.append(parenDepth)
-                        parenDepth += 1
-                        totalDepth += 1
-                        if parenDepth > maxParen { maxParen = parenDepth }
-                        if totalDepth > maxTotal { maxTotal = totalDepth }
-                        lastNonSpaceByte = 0x28
-                        lastTokenEndedType = false
-                        hadWhitespaceSinceToken = false
-                        i += 2 + h
+                    while i + 1 + h < n && bytes[i + 1 + h] == 0x23 && h < stringHashes { h += 1 }
+                    if h == stringHashes {
+                        if i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
+                            inString = false
+                            interpBraceStack.append(parenDepth)
+                            parenDepth += 1
+                            totalDepth += 1
+                            if parenDepth > maxParen { maxParen = parenDepth }
+                            if totalDepth > maxTotal { maxTotal = totalDepth }
+                            lastNonSpaceByte = 0x28
+                            lastTokenEndedType = false
+                            hadWhitespaceSinceToken = false
+                            i += 2 + h
+                            continue
+                        }
+                        i += min(2 + h, n - i)
                         continue
                     }
-                    i += min(2, n - i)
+                    // In a raw string (`stringHashes > 0`), a `\` not followed by `stringHashes` `#` bytes
+                    // is a plain literal character, never an escape (so `#"\"#` closes at `"#`).
+                    i += 1
+                    continue
+                }
+                if b == 0x0A, !isMultilineString {
+                    inString = false
+                    atLineStart = true
+                    hadWhitespaceSinceToken = true
+                    i += 1
                     continue
                 }
                 if b == 0x22 {

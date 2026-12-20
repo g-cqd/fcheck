@@ -83,15 +83,21 @@ enum DeepLexer {
                 if b == 0x5C {  // backslash
                     var h = 0
                     while i + 1 + h < n && bytes[i + 1 + h] == 0x23 && h < ctx.hashes { h += 1 }
-                    if h == ctx.hashes, i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
-                        ctx.interpolated = true
-                        suspended.append((ctx, 1))
-                        current = nil
-                        i += 2 + h
+                    if h == ctx.hashes {
+                        if i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
+                            ctx.interpolated = true
+                            suspended.append((ctx, 1))
+                            current = nil
+                            i += 2 + h
+                            continue
+                        }
+                        if i + 1 + h < n, bytes[i + 1 + h] == 0x0A { line += 1 }
+                        i += min(2 + h, n - i)
                         continue
                     }
-                    if i + 1 < n, bytes[i + 1] == 0x0A { line += 1 }
-                    i += min(2, n - i)
+                    // In a raw string (`ctx.hashes > 0`), a `\` not followed by `ctx.hashes` `#` bytes
+                    // is a plain literal character, never an escape (so `#"\"#` closes at `"#`).
+                    i += 1
                     continue
                 }
                 if b == 0x0A {

@@ -121,8 +121,12 @@ struct Verify: AsyncParsableCommand {
         let contracts: [PreparedContract]
     }
 
-    private static func deepPrepared(_ source: String, path: String) -> [PreparedContract] {
-        DeepEngine.contractsForCLI(in: source).map {
+    private static func deepPrepared(
+        _ source: String,
+        path: String,
+        extraShadows: Set<String>
+    ) -> [PreparedContract] {
+        DeepEngine.contractsForCLI(in: source, extraShadows: extraShadows).map {
             PreparedContract(
                 name: $0.name,
                 qualifiedName: $0.qualifiedName,
@@ -137,6 +141,13 @@ struct Verify: AsyncParsableCommand {
     func run() async throws {
         let cwd = FileManager.default.currentDirectoryPath
         let roots = paths.isEmpty ? ["."] : paths
+        guard ["auto", "deep", "swiftsyntax"].contains(engine) else {
+            write(
+                "fcheck verify: invalid --engine `\(engine)` (expected `auto`, `deep`, or `swiftsyntax`)\n",
+                to: .standardError
+            )
+            throw ExitCode(ExitStatus.usage.rawValue)
+        }
         if let missing = roots.first(where: { !FileManager.default.fileExists(atPath: $0) }) {
             write("fcheck verify: no such file or directory: \(missing)\n", to: .standardError)
             throw ExitCode(ExitStatus.usage.rawValue)
@@ -156,14 +167,14 @@ struct Verify: AsyncParsableCommand {
         // cooperative async task thread!
         let batch: PreparedBatch = SafeSwiftParser.runOnLargeStack {
             var scans: [SpecScan] = []
-            var deepContracts: [PreparedContract] = []
+            var deepSources: [(path: String, src: String)] = []
             var readErrors: [(path: String, reason: String)] = []
             for file in files {
                 do {
                     let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
                     let src = String(decoding: bytes, as: UTF8.self)
                     if engineMode == "deep" {
-                        deepContracts += Self.deepPrepared(src, path: file)
+                        deepSources.append((path: file, src: src))
                         continue
                     }
                     switch SafeSwiftParser.parse(source: src, rejectSyntaxErrors: true) {
@@ -171,7 +182,7 @@ struct Verify: AsyncParsableCommand {
                         scans.append(SpecScan(path: file, source: tree))
                     case .nestingLimitExceeded(let reason):
                         if engineMode == "auto", reason != SafeSwiftParser.syntaxErrorsReason {
-                            deepContracts += Self.deepPrepared(src, path: file)
+                            deepSources.append((path: file, src: src))
                         } else {
                             readErrors.append((path: file, reason: reason))
                         }
@@ -180,7 +191,31 @@ struct Verify: AsyncParsableCommand {
                     readErrors.append((path: file, reason: "\(error)"))
                 }
             }
-            let catalog = SpecScan.catalog(from: scans)
+            var deepShadows: Set<String> = []
+            for entry in deepSources {
+                deepShadows.formUnion(DeepEngine.scanShadows(in: entry.src))
+            }
+            let catalog = SpecScan.catalog(from: scans, extraShadowedBuiltins: deepShadows)
+            var allShadows = deepShadows.union(catalog.shadowedBuiltins)
+            for names in catalog.shadowedBuiltinsByScope.values {
+                allShadows.formUnion(names)
+            }
+            var deepContracts: [PreparedContract] = []
+            for entry in deepSources {
+                deepContracts += Self.deepPrepared(entry.src, path: entry.path, extraShadows: allShadows)
+            }
+            if !deepContracts.isEmpty,
+                emitLeanOpt != nil || emitLeanProjectOpt != nil || emitRocqOpt != nil || emitChecksOpt != nil
+            {
+                let firstPath = deepContracts[0].path
+                readErrors.append(
+                    (
+                        path: firstPath,
+                        reason:
+                            "deep engine does not support --emit-lean, --emit-lean-project, --emit-rocq, or --emit-checks; use --emit-smt2"
+                    )
+                )
+            }
             let verifiable = catalog.contracts.filter(\.hasExplicitSpec)
             var targets: [(path: String, content: String)] = []
             if let leanFile = emitLeanOpt {

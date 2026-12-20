@@ -8,8 +8,22 @@ public struct DeepContractReport: Sendable {
 }
 
 extension DeepEngine {
-    public static func contractsForCLI(in source: String) -> [DeepContractReport] {
-        contracts(in: source).map {
+    /// Returns whether `name` is a primitive type, operator, or `implies` built-in modeled by the deep engine.
+    public static func isRelevantShadow(_ name: String) -> Bool {
+        name == "implies" || name == "!" || name == "~" || DeepType.parse(name) != nil || DeepOp(spelling: name) != nil
+    }
+
+    /// Iteratively scans `source` for declarations shadowing primitive types, operators, or `implies` (F20).
+    public static func scanShadows(in source: String) -> Set<String> {
+        let lexed = DeepLexer.lex(Array(source.utf8))
+        return scanShadows(in: lexed)
+    }
+
+    public static func contractsForCLI(
+        in source: String,
+        extraShadows: Set<String> = []
+    ) -> [DeepContractReport] {
+        contracts(in: source, extraShadows: extraShadows).map {
             DeepContractReport(
                 name: $0.name,
                 qualifiedName: $0.qualifiedName,
@@ -46,7 +60,7 @@ public enum DeepEngine {
     }
 
     /// Verifies every `@Spec` function of `source`; an empty array means the text declares none.
-    static func contracts(in source: String) -> [DeepContractResult] {
+    static func contracts(in source: String, extraShadows: Set<String> = []) -> [DeepContractResult] {
         let lexed = DeepLexer.lex(Array(source.utf8))
         var results: [DeepContractResult] = []
         if lexed.malformed {
@@ -83,6 +97,7 @@ public enum DeepEngine {
             )
             return results
         }
+        let shadows = scanShadows(in: lexed).union(extraShadows.filter(Self.isRelevantShadow))
         let scopes = typeScopes(lexed, partner)
         var scopeStack: [(close: Int, name: String)] = []
         var k = 0
@@ -93,13 +108,76 @@ public enum DeepEngine {
             if lexed.isPunct(k, 0x40), k + 1 < n, lexed.tokens[k + 1].kind == .ident {
                 var last = k + 1
                 while last + 2 < n, lexed.isPunct(last + 1, 0x2E), lexed.tokens[last + 2].kind == .ident { last += 2 }
-                if lexed.text(last) == "Spec" {
-                    results.append(handleSpec(lexed, partner, at: k, nameEnd: last, scope: scopeStack.map(\.name)))
+                let attrName = lexed.text(last)
+                if attrName == "Spec" {
+                    let (result, nextK) = handleSpec(
+                        lexed,
+                        partner,
+                        at: k,
+                        nameEnd: last,
+                        scope: scopeStack.map(\.name),
+                        shadows: shadows
+                    )
+                    results.append(result)
+                    if nextK > k {
+                        k = nextK
+                        continue
+                    }
+                } else if attrName == "Invariant" {
+                    results.append(
+                        DeepContractResult(
+                            name: "<invariant>",
+                            qualifiedName: "<invariant>",
+                            line: lexed.tokens[k].line,
+                            unit: nil,
+                            error: "`@Invariant` is not supported by the deep engine"
+                        )
+                    )
                 }
             }
             k += 1
         }
         return results
+    }
+
+    private static func stripBackticks(_ name: String) -> String {
+        if name.count >= 2, name.first == "`", name.last == "`" {
+            return String(name.dropFirst().dropLast())
+        }
+        return name
+    }
+
+    private static func scanShadows(in lexed: DeepLexed) -> Set<String> {
+        let typeDeclKeywords: Set<String> = ["typealias", "struct", "class", "enum", "actor", "protocol"]
+        let operatorFixity: Set<String> = ["infix", "prefix", "postfix"]
+        var shadows: Set<String> = []
+        let n = lexed.tokens.count
+        var i = 0
+        while i + 1 < n {
+            let precededByDot = i > 0 && lexed.isPunct(i - 1, 0x2E)
+            if !precededByDot, lexed.tokens[i].kind == .ident {
+                let word = lexed.text(i)
+                if typeDeclKeywords.contains(word), lexed.tokens[i + 1].kind == .ident {
+                    let declared = stripBackticks(lexed.text(i + 1))
+                    if DeepType.parse(declared) != nil { shadows.insert(declared) }
+                } else if word == "func" {
+                    if lexed.tokens[i + 1].kind == .op {
+                        let op = lexed.text(i + 1)
+                        if isRelevantShadow(op) { shadows.insert(op) }
+                    } else if lexed.tokens[i + 1].kind == .ident {
+                        let declared = stripBackticks(lexed.text(i + 1))
+                        if declared == "implies" { shadows.insert("implies") }
+                    }
+                } else if operatorFixity.contains(word), i + 2 < n, lexed.isIdent(i + 1, "operator"),
+                    lexed.tokens[i + 2].kind == .op
+                {
+                    let op = lexed.text(i + 2)
+                    if isRelevantShadow(op) { shadows.insert(op) }
+                }
+            }
+            i += 1
+        }
+        return shadows
     }
 
     // MARK: - Token structure
@@ -158,11 +236,12 @@ public enum DeepEngine {
         _ partner: [Int],
         at atIndex: Int,
         nameEnd: Int,
-        scope: [String]
-    ) -> DeepContractResult {
+        scope: [String],
+        shadows: Set<String>
+    ) -> (DeepContractResult, Int) {
         let line = lexed.tokens[atIndex].line
-        func failure(_ message: String, name: String = "<spec>") -> DeepContractResult {
-            DeepContractResult(name: name, qualifiedName: name, line: line, unit: nil, error: message)
+        func failure(_ message: String, name: String = "<spec>", next: Int = -1) -> (DeepContractResult, Int) {
+            (DeepContractResult(name: name, qualifiedName: name, line: line, unit: nil, error: message), next)
         }
         let n = lexed.tokens.count
         var requires: [String] = []
@@ -210,15 +289,21 @@ public enum DeepEngine {
         }
         // Skip further attributes and modifiers up to `func`.
         var modifiers: [String] = []
+        var duplicateSpec = false
         var guardCount = 0
         while cursor < n, !lexed.isIdent(cursor, "func") {
             guardCount += 1
             if guardCount > 64 { return failure("`@Spec` is not followed by a function declaration") }
             if lexed.isPunct(cursor, 0x40) {
-                cursor += 2
-                while cursor + 1 < n, lexed.isPunct(cursor, 0x2E), lexed.tokens[cursor + 1].kind == .ident {
-                    cursor += 2
+                guard cursor + 1 < n, lexed.tokens[cursor + 1].kind == .ident else {
+                    return failure("`@Spec` is not followed by a function declaration")
                 }
+                var attrLast = cursor + 1
+                while attrLast + 2 < n, lexed.isPunct(attrLast + 1, 0x2E), lexed.tokens[attrLast + 2].kind == .ident {
+                    attrLast += 2
+                }
+                if lexed.text(attrLast) == "Spec" { duplicateSpec = true }
+                cursor = attrLast + 1
                 if cursor < n, lexed.isPunct(cursor, 0x28) { cursor = partner[cursor] + 1 }
                 continue
             }
@@ -239,8 +324,23 @@ public enum DeepEngine {
             return failure("`@Spec` is not followed by a function declaration")
         }
         let name = lexed.text(cursor + 1)
+        if duplicateSpec {
+            return failure(
+                "multiple `@Spec` attributes on `\(name)` are not supported by the deep engine",
+                name: name,
+                next: cursor + 1
+            )
+        }
+        if !shadows.isEmpty {
+            let list = shadows.sorted().joined(separator: ", ")
+            return failure(
+                "corpus shadows built-in type, operator, or `implies` (\(list)); deep engine refuses verification",
+                name: name,
+                next: cursor + 1
+            )
+        }
         guard let sig = signature(lexed, partner, funcIndex: cursor) else {
-            return failure("function `\(name)` is outside the deep engine's subset", name: name)
+            return failure("function `\(name)` is outside the deep engine's subset", name: name, next: cursor + 1)
         }
         let labels = sig.labels.map { "\($0):" }.joined()
         let qualified = (scope + ["\(name)(\(labels))"]).joined(separator: ".")
@@ -256,14 +356,20 @@ public enum DeepEngine {
                 ensures: ensures,
                 body: body
             )
-            return DeepContractResult(name: name, qualifiedName: qualified, line: line, unit: unit, error: nil)
+            return (
+                DeepContractResult(name: name, qualifiedName: qualified, line: line, unit: unit, error: nil),
+                cursor + 1
+            )
         } catch {
-            return DeepContractResult(
-                name: name,
-                qualifiedName: qualified,
-                line: line,
-                unit: nil,
-                error: error.description
+            return (
+                DeepContractResult(
+                    name: name,
+                    qualifiedName: qualified,
+                    line: line,
+                    unit: nil,
+                    error: error.description
+                ),
+                cursor + 1
             )
         }
     }
@@ -386,7 +492,17 @@ public enum DeepEngine {
             let lowered = try lowering.lower(arena, expected: .bool, env: env, rootGuard: "true", checkTraps: false)
             reqTerms.append(lowered.term)
         }
-        let pre = lowering.define("Bool", BitVecVCGen.smtAnd(reqTerms))
+        let preExpr: String
+        if reqTerms.isEmpty {
+            preExpr = "true"
+        } else {
+            var acc = reqTerms[0]
+            for t in reqTerms.dropFirst() {
+                acc = lowering.define("Bool", "(and \(acc) \(t))")
+            }
+            preExpr = acc
+        }
+        let pre = lowering.define("Bool", preExpr)
         let reqDefs = lowering.takeDefs()
 
         let lowBody = try lowering.lower(body, expected: returnType, env: env, rootGuard: pre, checkTraps: true)
@@ -415,17 +531,23 @@ public enum DeepEngine {
                 expected: "sat"
             )
         ]
-        func violation(_ checks: [DeepCheck]) -> String {
-            "(or \(checks.map { "(and \($0.guardTerm) (not \($0.ok)))" }.joined(separator: " ")))"
+        func violation(_ checks: [DeepCheck]) -> (assertion: String, defs: [String]) {
+            var acc = lowering.define("Bool", "(and \(checks[0].guardTerm) (not \(checks[0].ok)))")
+            for c in checks.dropFirst() {
+                let one = lowering.define("Bool", "(and \(c.guardTerm) (not \(c.ok)))")
+                acc = lowering.define("Bool", "(or \(acc) \(one))")
+            }
+            return (acc, lowering.takeDefs())
         }
         if !lowBody.checks.isEmpty {
+            let v = violation(lowBody.checks)
             plans.append(
                 Plan(
                     id: "\(name)_trap-freedom_body",
                     kind: .trapFreedom,
                     description: "none of the \(lowBody.checks.count) checked operations in the body can trap",
-                    defs: reqDefs + bodyDefs,
-                    assertion: violation(lowBody.checks),
+                    defs: reqDefs + bodyDefs + v.defs,
+                    assertion: v.assertion,
                     expected: "unsat"
                 )
             )
@@ -445,14 +567,15 @@ public enum DeepEngine {
                 )
             )
             if !lowered.checks.isEmpty {
+                let v = violation(lowered.checks)
                 plans.append(
                     Plan(
                         id: "\(name)_trap-freedom_ensures_\(index + 1)",
                         kind: .trapFreedom,
                         description:
                             "none of the \(lowered.checks.count) checked operations in postcondition \(index + 1) can trap",
-                        defs: reqDefs + bodyDefs + clauseDefs,
-                        assertion: violation(lowered.checks),
+                        defs: reqDefs + bodyDefs + clauseDefs + v.defs,
+                        assertion: v.assertion,
                         expected: "unsat"
                     )
                 )
