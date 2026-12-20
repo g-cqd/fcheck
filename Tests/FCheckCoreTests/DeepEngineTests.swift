@@ -268,4 +268,90 @@ struct DeepEngineTests {
         #expect(bvProved == deepRes.proved)
         #expect(bvFailed == deepRes.failed)
     }
+
+    @Test("RT-17.1..17.5: associatedtype/generic shadowing, cross-file min shadow, backtick @Spec, interpolation stack")
+    func round17Regressions() throws {
+        // RT-17.1: associatedtype Int8 shadowing in both SpecScan and DeepEngine
+        let assocSrc = """
+            protocol P {
+                associatedtype Int8: FixedWidthInteger
+                static func witness() -> Int8
+            }
+            extension P {
+                @Spec(requires: "x == 127", ensures: "result == -128")
+                static func f(_ x: Int8) -> Int8 { x &+ 1 }
+            }
+            """
+        let assocDeep = Self.verifyDeep(assocSrc)
+        #expect(assocDeep.proved == 0)
+        #expect(assocDeep.failed == 1)
+        let assocScan = SpecScan(path: "assoc.swift", source: Parser.parse(source: assocSrc))
+        let assocCatalog = SpecScan.catalog(from: [assocScan])
+        #expect(assocCatalog.shadowedBuiltins.contains("Int8"))
+        for c in assocCatalog.contracts where c.hasExplicitSpec {
+            #expect(throws: VCGenError.self) {
+                _ = try BitVecVCGen.generate(for: c, catalog: assocCatalog)
+            }
+        }
+
+        // RT-17.2: generic type parameter shadowing in DeepEngine
+        let genSrc = """
+            struct Box<Int8: FixedWidthInteger> {
+                @Spec(requires: "x == 127", ensures: "result == -128")
+                static func f(_ x: Int8) -> Int8 { x &+ 1 }
+            }
+            """
+        let genDeep = Self.verifyDeep(genSrc)
+        #expect(genDeep.proved == 0)
+        #expect(genDeep.failed == 1)
+
+        // RT-17.3: deep-routed file shadowing `min` propagates into SpecScan.catalog
+        let deepShadowFile =
+            "func min(_ a: Int, _ b: Int) -> Int { a > b ? a : b }\nlet _pad = "
+            + String(repeating: "(", count: 250) + "0" + String(repeating: ")", count: 250) + "\n"
+        let corpusShadows = DeepEngine.scanCorpusShadows(in: deepShadowFile)
+        #expect(corpusShadows.shadowedBuiltins.contains("min"))
+        let mainSrc = """
+            @Spec(ensures: "result <= a && result <= b")
+            func c18(_ a: Int, _ b: Int) -> Int { return min(a, b) }
+            """
+        let mainScan = SpecScan(path: "main.swift", source: Parser.parse(source: mainSrc))
+        let crossCatalog = SpecScan.catalog(
+            from: [mainScan],
+            extraShadowedBuiltins: corpusShadows.shadowedBuiltins,
+            extraUnannotatedCallables: corpusShadows.unannotatedCallables
+        )
+        #expect(crossCatalog.shadowedBuiltins.contains("min"))
+        for c in crossCatalog.contracts where c.hasExplicitSpec {
+            #expect(throws: VCGenError.self) {
+                _ = try BitVecVCGen.generate(for: c, catalog: crossCatalog)
+            }
+        }
+
+        // RT-17.4: backticked @`Spec` is never silently skipped in either DeepEngine or SpecScan
+        let backtickSrc = """
+            @`Spec`(ensures: "result == 999")
+            func bad(_ x: Int) -> Int { x }
+            """
+        let btDeep = Self.verifyDeep(backtickSrc)
+        #expect(btDeep.proved == 0)
+        #expect(btDeep.failed == 1)
+        let btScan = SpecScan(path: "bt.swift", source: Parser.parse(source: backtickSrc))
+        #expect(btScan.contracts.count == 1)
+        #expect(btScan.contracts[0].hasExplicitSpec)
+
+        // RT-17.5: interpolation inside raw or multiline string preserves outer stringHashes & isMultilineString
+        let rawInterp =
+            ##"let s = #"x \#("") ""# + "##
+            + String(repeating: "[", count: 5_000) + String(repeating: "]", count: 5_000)
+        if case .parsed = SafeSwiftParser.parse(source: rawInterp, rejectSyntaxErrors: true) {
+            Issue.record("SafeSwiftParser must reject 5k brackets after raw string with empty interpolation")
+        }
+        let multiInterp =
+            "let s = \"\"\"\n\\(\"\")\n\"\"\"\nlet x = "
+            + String(repeating: "[", count: 5_000) + String(repeating: "]", count: 5_000) + "\n"
+        if case .parsed = SafeSwiftParser.parse(source: multiInterp, rejectSyntaxErrors: true) {
+            Issue.record("SafeSwiftParser must reject 5k brackets after multiline string with empty interpolation")
+        }
+    }
 }

@@ -50,13 +50,17 @@ public struct SpecScan: Sendable {
     }
 
     /// Combines scanned results from multiple files into a corpus-wide ``VerificationCatalog``.
-    public static func catalog(from scans: [SpecScan], extraShadowedBuiltins: Set<String> = []) -> VerificationCatalog {
+    public static func catalog(
+        from scans: [SpecScan],
+        extraShadowedBuiltins: Set<String> = [],
+        extraUnannotatedCallables: [UnannotatedCallable] = []
+    ) -> VerificationCatalog {
         let structs = scans.flatMap(\.structs)
         let invariantStructNames = Set(structs.filter { !$0.invariants.isEmpty }.map(\.name))
         let contracts = resolveStructTypes(scans.flatMap(\.contracts), known: Set(structs.map(\.name)))
         var shadowed: Set<String> = extraShadowedBuiltins
         var shadowedByScope: [String: Set<String>] = [:]
-        var unannotated: [UnannotatedCallable] = []
+        var unannotated: [UnannotatedCallable] = extraUnannotatedCallables
         var protoMembers: Set<String> = []
         var conformances: Set<String> = []
         var nestedByScope: [String: Set<String>] = [:]
@@ -179,21 +183,30 @@ public struct SpecScan: Sendable {
         }
 
         private func recordNestedTypeName(_ name: String) {
+            let clean = stripBackticks(name)
+            if Self.trackedBuiltinNames.contains(clean) {
+                shadowedBuiltins.insert(clean)
+            }
             if !scope.isEmpty {
-                nestedTypeNamesByScope[scope.joined(separator: "."), default: []].insert(name)
+                nestedTypeNamesByScope[scope.joined(separator: "."), default: []].insert(clean)
             }
         }
 
+        override func visit(_ node: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind {
+            let name = stripBackticks(node.name.text)
+            typeAliasNames.insert(name)
+            recordNestedTypeName(name)
+            return .skipChildren
+        }
+
         override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-            let name = node.name.text
+            let name = stripBackticks(node.name.text)
             typeAliasNames.insert(name)
             if scope.isEmpty {
                 globalTypeAliases.insert(name)
+                if Self.trackedBuiltinNames.contains(name) { shadowedBuiltins.insert(name) }
             } else {
                 recordNestedTypeName(name)
-            }
-            if Self.trackedBuiltinNames.contains(name) {
-                shadowedBuiltins.insert(name)
             }
             return .skipChildren
         }
@@ -201,8 +214,9 @@ public struct SpecScan: Sendable {
         private func recordGenericParams(_ clause: GenericParameterClauseSyntax?) -> Bool {
             guard let clause else { return false }
             for param in clause.parameters {
-                if Self.trackedBuiltinNames.contains(param.name.text) {
-                    shadowedBuiltins.insert(param.name.text)
+                let clean = stripBackticks(param.name.text)
+                if Self.trackedBuiltinNames.contains(clean) {
+                    shadowedBuiltins.insert(clean)
                 }
             }
             return !clause.parameters.isEmpty
@@ -418,6 +432,7 @@ public struct SpecScan: Sendable {
         }
 
         override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+            recordNestedTypeName(node.name.text)
             scope.append(node.name.text)
             inProtocolOrExtensionDepth += 1
             return .visitChildren
@@ -556,10 +571,11 @@ public struct SpecScan: Sendable {
             body: CodeBlockSyntax?,
             decl: DeclSyntax
         ) {
-            let specAttr = attributes.compactMap { elem -> AttributeSyntax? in
+            let specAttrs = attributes.compactMap { elem -> AttributeSyntax? in
                 guard case .attribute(let attr) = elem, isAttribute(attr, named: "Spec") else { return nil }
                 return attr
-            }.first
+            }
+            let specAttr = specAttrs.first
             let isPure = attributes.contains { elem in
                 guard case .attribute(let attr) = elem else { return false }
                 return isAttribute(attr, named: "Pure")
@@ -567,22 +583,23 @@ public struct SpecScan: Sendable {
             let comment = extractCommentSpec(from: leadingTrivia)
             let hasExplicitSpec = specAttr != nil || comment.present
             let currentScope = scope.isEmpty ? nil : scope.joined(separator: ".")
+            let cleanName = stripBackticks(name)
             if !isInit {
                 if inProtocolOrExtensionDepth > 0 {
-                    protocolOrExtensionMembers.insert(name)
+                    protocolOrExtensionMembers.insert(cleanName)
                 }
-                if Self.trackedBuiltinNames.contains(name) {
-                    if Self.trackedOperators.contains(name) {
+                if Self.trackedBuiltinNames.contains(cleanName) {
+                    if Self.trackedOperators.contains(cleanName) {
                         operatorOverloads.append(
                             (
-                                op: name, paramTypes: parameters.map { $0.type.trimmedDescription },
+                                op: cleanName, paramTypes: parameters.map { $0.type.trimmedDescription },
                                 enclosingType: currentScope
                             )
                         )
                     } else if let currentScope {
-                        shadowedBuiltinsByScope[currentScope, default: []].insert(name)
+                        shadowedBuiltinsByScope[currentScope, default: []].insert(cleanName)
                     } else {
-                        shadowedBuiltins.insert(name)
+                        shadowedBuiltins.insert(cleanName)
                     }
                 }
                 if !hasExplicitSpec && !isPure {
@@ -590,7 +607,7 @@ public struct SpecScan: Sendable {
                     let hasDefault = parameters.contains { $0.defaultValue != nil }
                     unannotatedCallables.append(
                         UnannotatedCallable(
-                            name: name,
+                            name: cleanName,
                             labels: labels,
                             enclosingType: currentScope,
                             hasDefaultArg: hasDefault
@@ -606,10 +623,11 @@ public struct SpecScan: Sendable {
             var mayTrap = comment.mayTrap
             var mayDiverge = comment.mayDiverge
             var mayThrow = comment.mayThrow
-            var specIssue: String?
+            var specIssue: String? =
+                specAttrs.count > 1 ? "multiple `@Spec` attributes on `\(name)` are unsupported" : nil
             if let specAttr, case .argumentList(let args) = specAttr.arguments {
                 for arg in args {
-                    switch arg.label?.text ?? "" {
+                    switch stripBackticks(arg.label?.text ?? "") {
                     case "requires":
                         let (strs, bad) = extractStringsStrict(arg.expression)
                         if bad { specIssue = "`@Spec(requires:)` must use static string literal(s)" }
@@ -723,9 +741,18 @@ private func extractCommentSpec(from trivia: Trivia) -> CommentSpec {
     return spec
 }
 
+private func stripBackticks(_ text: String) -> String {
+    let t = trimSpaces(text)
+    if t.count >= 2, t.first == "`", t.last == "`" {
+        return String(t.dropFirst().dropLast())
+    }
+    return t
+}
+
 private func isAttribute(_ attr: AttributeSyntax, named name: String) -> Bool {
-    let text = attr.attributeName.trimmedDescription
-    return text == name || text.hasSuffix(".\(name)")
+    let raw = attr.attributeName.trimmedDescription
+    let last = raw.split(separator: ".").last.map(String.init) ?? raw
+    return stripBackticks(last) == name
 }
 
 private func commentLines(in trivia: Trivia) -> [String] {

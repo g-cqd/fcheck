@@ -70,7 +70,7 @@ public enum SafeSwiftParser {
         var elseRun = 0
 
         var blockCommentDepth = 0
-        var interpBraceStack: [Int] = []
+        var interpBraceStack: [(parenDepth: Int, hashes: Int, multiline: Bool)] = []
         var inLineComment = false
         var inString = false
         var stringHashes = 0
@@ -117,7 +117,9 @@ public enum SafeSwiftParser {
                     if h == stringHashes {
                         if i + 1 + h < n, bytes[i + 1 + h] == 0x28 {
                             inString = false
-                            interpBraceStack.append(parenDepth)
+                            interpBraceStack.append(
+                                (parenDepth: parenDepth, hashes: stringHashes, multiline: isMultilineString)
+                            )
                             parenDepth += 1
                             totalDepth += 1
                             if parenDepth > maxParen { maxParen = parenDepth }
@@ -353,9 +355,11 @@ public enum SafeSwiftParser {
             case 0x29:  // )
                 if parenDepth > 0 { parenDepth -= 1 }
                 if totalDepth > 0 { totalDepth -= 1 }
-                if let saved = interpBraceStack.last, parenDepth == saved {
+                if let saved = interpBraceStack.last, parenDepth == saved.parenDepth {
                     interpBraceStack.removeLast()
                     inString = true
+                    stringHashes = saved.hashes
+                    isMultilineString = saved.multiline
                 }
                 lastTokenEndedType = true
             case 0x5B:  // [

@@ -176,25 +176,31 @@ enum DeepExprParser {
                     operands.append(arena.add(.intLit, text: text))
                     expectOperand = false
                 case .ident:
+                    let clean =
+                        text.count >= 2 && text.first == "`" && text.last == "`"
+                        ? String(text.dropFirst().dropLast()) : text
                     if text == "true" || text == "false" {
                         operands.append(arena.add(.boolLit, text: text))
                         expectOperand = false
                     } else if i + 1 < hi, lexed.isPunct(i + 1, 0x28) {
-                        guard text == "implies" else { throw .unsupported("call to `\(text)` is unsupported") }
-                        pending.append(.call(name: text, args: 0))
+                        guard clean == "implies" else { throw .unsupported("call to `\(clean)` is unsupported") }
+                        pending.append(.call(name: clean, args: 0))
                         i += 1  // consume the `(`
-                    } else if typeNames.contains(text), i + 2 < hi, lexed.isPunct(i + 1, 0x2E) {
-                        let member = lexed.text(i + 2)
+                    } else if typeNames.contains(clean), i + 2 < hi, lexed.isPunct(i + 1, 0x2E) {
+                        let rawMember = lexed.text(i + 2)
+                        let member =
+                            rawMember.count >= 2 && rawMember.first == "`" && rawMember.last == "`"
+                            ? String(rawMember.dropFirst().dropLast()) : rawMember
                         guard member == "min" || member == "max" else {
-                            throw .unsupported("`\(text).\(member)` is unsupported")
+                            throw .unsupported("`\(clean).\(member)` is unsupported")
                         }
-                        operands.append(arena.add(.typeConst, text: text, member: member))
+                        operands.append(arena.add(.typeConst, text: clean, member: member))
                         i += 2
                         expectOperand = false
                     } else if i + 1 < hi, lexed.isPunct(i + 1, 0x2E) {
-                        throw .unsupported("member access `\(text).…` is unsupported")
+                        throw .unsupported("member access `\(clean).…` is unsupported")
                     } else {
-                        operands.append(arena.add(.name, text: text))
+                        operands.append(arena.add(.name, text: clean))
                         expectOperand = false
                     }
                 case .op:

@@ -192,10 +192,17 @@ struct Verify: AsyncParsableCommand {
                 }
             }
             var deepShadows: Set<String> = []
+            var deepUnannotated: [UnannotatedCallable] = []
             for entry in deepSources {
-                deepShadows.formUnion(DeepEngine.scanShadows(in: entry.src))
+                let scanned = DeepEngine.scanCorpusShadows(in: entry.src)
+                deepShadows.formUnion(scanned.shadowedBuiltins)
+                deepUnannotated.append(contentsOf: scanned.unannotatedCallables)
             }
-            let catalog = SpecScan.catalog(from: scans, extraShadowedBuiltins: deepShadows)
+            let catalog = SpecScan.catalog(
+                from: scans,
+                extraShadowedBuiltins: deepShadows,
+                extraUnannotatedCallables: deepUnannotated
+            )
             var allShadows = deepShadows.union(catalog.shadowedBuiltins)
             for names in catalog.shadowedBuiltinsByScope.values {
                 allShadows.formUnion(names)

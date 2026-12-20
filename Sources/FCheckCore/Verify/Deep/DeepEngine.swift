@@ -7,16 +7,38 @@ public struct DeepContractReport: Sendable {
     public var error: String?
 }
 
+/// Corpus-wide shadows and callable declarations extracted iteratively from a file routed to ``DeepEngine``.
+public struct DeepCorpusShadows: Sendable {
+    public var shadowedBuiltins: Set<String>
+    public var unannotatedCallables: [UnannotatedCallable]
+}
+
 extension DeepEngine {
     /// Returns whether `name` is a primitive type, operator, or `implies` built-in modeled by the deep engine.
     public static func isRelevantShadow(_ name: String) -> Bool {
         name == "implies" || name == "!" || name == "~" || DeepType.parse(name) != nil || DeepOp(spelling: name) != nil
     }
 
+    private static let extraCorpusBuiltins: Set<String> = Set(
+        "min max precondition assert old Void Array Span MutableSpan InlineArray".split(separator: " ").map(String.init)
+    )
+
+    private static func isCorpusBuiltin(_ name: String) -> Bool {
+        isRelevantShadow(name) || extraCorpusBuiltins.contains(name)
+    }
+
     /// Iteratively scans `source` for declarations shadowing primitive types, operators, or `implies` (F20).
     public static func scanShadows(in source: String) -> Set<String> {
         let lexed = DeepLexer.lex(Array(source.utf8))
         return scanShadows(in: lexed)
+    }
+
+    /// Iteratively scans `source` for ALL F20 corpus shadows (including `min`/`max`/`precondition`/`assert`,
+    /// `associatedtype`, generic type parameters, and unannotated callables) so deep-routed files cannot hide
+    /// shadows from `SwiftSyntax`-verified sibling files (RT-17.1–17.3).
+    public static func scanCorpusShadows(in source: String) -> DeepCorpusShadows {
+        let lexed = DeepLexer.lex(Array(source.utf8))
+        return scanCorpusShadows(in: lexed)
     }
 
     public static func contractsForCLI(
@@ -98,17 +120,17 @@ public enum DeepEngine {
             return results
         }
         let shadows = scanShadows(in: lexed).union(extraShadows.filter(Self.isRelevantShadow))
-        let scopes = typeScopes(lexed, partner)
-        var scopeStack: [(close: Int, name: String)] = []
+        let (scopes, genericScopes) = typeScopes(lexed, partner)
+        var scopeStack: [(close: Int, name: String, isGeneric: Bool)] = []
         var k = 0
         let n = lexed.tokens.count
         while k < n {
             while let top = scopeStack.last, top.close < k { scopeStack.removeLast() }
-            if let name = scopes[k] { scopeStack.append((partner[k], name)) }
+            if let name = scopes[k] { scopeStack.append((partner[k], name, genericScopes.contains(k))) }
             if lexed.isPunct(k, 0x40), k + 1 < n, lexed.tokens[k + 1].kind == .ident {
                 var last = k + 1
                 while last + 2 < n, lexed.isPunct(last + 1, 0x2E), lexed.tokens[last + 2].kind == .ident { last += 2 }
-                let attrName = lexed.text(last)
+                let attrName = stripBackticks(lexed.text(last))
                 if attrName == "Spec" {
                     let (result, nextK) = handleSpec(
                         lexed,
@@ -116,6 +138,7 @@ public enum DeepEngine {
                         at: k,
                         nameEnd: last,
                         scope: scopeStack.map(\.name),
+                        inGenericScope: scopeStack.contains(where: \.isGeneric),
                         shadows: shadows
                     )
                     results.append(result)
@@ -148,10 +171,40 @@ public enum DeepEngine {
     }
 
     private static func scanShadows(in lexed: DeepLexed) -> Set<String> {
-        let typeDeclKeywords: Set<String> = ["typealias", "struct", "class", "enum", "actor", "protocol"]
+        scanCorpusShadows(in: lexed).shadowedBuiltins.filter(Self.isRelevantShadow)
+    }
+
+    // swiftlint:disable:next cyclomatic_complexity
+    private static func scanCorpusShadows(in lexed: DeepLexed) -> DeepCorpusShadows {
+        let typeDeclKeywords: Set<String> = [
+            "typealias", "associatedtype", "struct", "class", "enum", "actor", "protocol",
+        ]
         let operatorFixity: Set<String> = ["infix", "prefix", "postfix"]
         var shadows: Set<String> = []
+        var unannotated: [UnannotatedCallable] = []
         let n = lexed.tokens.count
+
+        func scanGenericClause(from start: Int) {
+            guard start < n, lexed.tokens[start].kind == .op, lexed.text(start).hasPrefix("<") else { return }
+            var depth = 0
+            var j = start
+            while j < n {
+                if lexed.tokens[j].kind == .op {
+                    let opText = lexed.text(j)
+                    for ch in opText {
+                        if ch == "<" { depth += 1 } else if ch == ">" { depth -= 1 }
+                    }
+                    if depth <= 0 { break }
+                } else if lexed.tokens[j].kind == .ident {
+                    let clean = stripBackticks(lexed.text(j))
+                    if isCorpusBuiltin(clean) { shadows.insert(clean) }
+                } else if lexed.isPunct(j, 0x7B) || lexed.isPunct(j, 0x3B) || lexed.isPunct(j, 0x28) {
+                    break
+                }
+                j += 1
+            }
+        }
+
         var i = 0
         while i + 1 < n {
             let precededByDot = i > 0 && lexed.isPunct(i - 1, 0x2E)
@@ -159,14 +212,19 @@ public enum DeepEngine {
                 let word = lexed.text(i)
                 if typeDeclKeywords.contains(word), lexed.tokens[i + 1].kind == .ident {
                     let declared = stripBackticks(lexed.text(i + 1))
-                    if DeepType.parse(declared) != nil { shadows.insert(declared) }
+                    if isCorpusBuiltin(declared) { shadows.insert(declared) }
+                    scanGenericClause(from: i + 2)
                 } else if word == "func" {
                     if lexed.tokens[i + 1].kind == .op {
                         let op = lexed.text(i + 1)
                         if isRelevantShadow(op) { shadows.insert(op) }
                     } else if lexed.tokens[i + 1].kind == .ident {
                         let declared = stripBackticks(lexed.text(i + 1))
-                        if declared == "implies" { shadows.insert("implies") }
+                        if isCorpusBuiltin(declared) { shadows.insert(declared) }
+                        unannotated.append(
+                            UnannotatedCallable(name: declared, labels: [], enclosingType: nil, hasDefaultArg: true)
+                        )
+                        scanGenericClause(from: i + 2)
                     }
                 } else if operatorFixity.contains(word), i + 2 < n, lexed.isIdent(i + 1, "operator"),
                     lexed.tokens[i + 2].kind == .op
@@ -177,7 +235,7 @@ public enum DeepEngine {
             }
             i += 1
         }
-        return shadows
+        return DeepCorpusShadows(shadowedBuiltins: shadows, unannotatedCallables: unannotated)
     }
 
     // MARK: - Token structure
@@ -202,9 +260,10 @@ public enum DeepEngine {
         return stack.isEmpty ? partner : nil
     }
 
-    /// Maps the index of each type-declaration `{` to the declared type's name.
-    private static func typeScopes(_ lexed: DeepLexed, _ partner: [Int]) -> [Int: String] {
+    /// Maps the index of each type-declaration `{` to the declared type's name and whether it is generic.
+    private static func typeScopes(_ lexed: DeepLexed, _ partner: [Int]) -> ([Int: String], Set<Int>) {
         var out: [Int: String] = [:]
+        var generic: Set<Int> = []
         let keywords: Set<String> = ["struct", "class", "enum", "actor", "extension", "protocol"]
         let n = lexed.tokens.count
         var i = 0
@@ -212,12 +271,15 @@ public enum DeepEngine {
             if lexed.tokens[i].kind == .ident, keywords.contains(lexed.text(i)),
                 !(i > 0 && lexed.isPunct(i - 1, 0x2E)), lexed.tokens[i + 1].kind == .ident
             {
+                var sawGeneric = false
                 var j = i + 2
                 while j < n {
                     if lexed.isPunct(j, 0x7B) {
-                        out[j] = lexed.text(i + 1)
+                        out[j] = stripBackticks(lexed.text(i + 1))
+                        if sawGeneric { generic.insert(j) }
                         break
                     }
+                    if lexed.tokens[j].kind == .op, lexed.text(j).contains("<") { sawGeneric = true }
                     if lexed.isPunct(j, 0x28) || lexed.isPunct(j, 0x5B) { j = partner[j] }
                     if lexed.isPunct(j, 0x7D) || lexed.isPunct(j, 0x3B) { break }
                     j += 1
@@ -225,7 +287,7 @@ public enum DeepEngine {
             }
             i += 1
         }
-        return out
+        return (out, generic)
     }
 
     // MARK: - One @Spec function
@@ -237,6 +299,7 @@ public enum DeepEngine {
         at atIndex: Int,
         nameEnd: Int,
         scope: [String],
+        inGenericScope: Bool,
         shadows: Set<String>
     ) -> (DeepContractResult, Int) {
         let line = lexed.tokens[atIndex].line
@@ -254,7 +317,7 @@ public enum DeepEngine {
                 guard lexed.tokens[j].kind == .ident, j + 1 < close, lexed.isPunct(j + 1, 0x3A) else {
                     return failure("unsupported `@Spec` argument list")
                 }
-                let label = lexed.text(j)
+                let label = stripBackticks(lexed.text(j))
                 j += 2
                 var values: [String] = []
                 if j < close, lexed.tokens[j].kind == .string {
@@ -302,7 +365,7 @@ public enum DeepEngine {
                 while attrLast + 2 < n, lexed.isPunct(attrLast + 1, 0x2E), lexed.tokens[attrLast + 2].kind == .ident {
                     attrLast += 2
                 }
-                if lexed.text(attrLast) == "Spec" { duplicateSpec = true }
+                if stripBackticks(lexed.text(attrLast)) == "Spec" { duplicateSpec = true }
                 cursor = attrLast + 1
                 if cursor < n, lexed.isPunct(cursor, 0x28) { cursor = partner[cursor] + 1 }
                 continue
@@ -323,7 +386,14 @@ public enum DeepEngine {
         guard cursor + 1 < n, lexed.tokens[cursor + 1].kind == .ident else {
             return failure("`@Spec` is not followed by a function declaration")
         }
-        let name = lexed.text(cursor + 1)
+        let name = stripBackticks(lexed.text(cursor + 1))
+        if inGenericScope {
+            return failure(
+                "`@Spec` inside a generic type declaration is not supported by the deep engine",
+                name: name,
+                next: cursor + 1
+            )
+        }
         if duplicateSpec {
             return failure(
                 "multiple `@Spec` attributes on `\(name)` are not supported by the deep engine",
@@ -409,16 +479,17 @@ public enum DeepEngine {
         var j = open + 1
         while j < close {
             guard lexed.tokens[j].kind == .ident else { return nil }
-            var label = lexed.text(j)
+            var label = stripBackticks(lexed.text(j))
             var inner = label
             j += 1
             if j < close, lexed.tokens[j].kind == .ident {
-                inner = lexed.text(j)
+                inner = stripBackticks(lexed.text(j))
                 j += 1
             }
             guard j + 1 < close + 1, j < close, lexed.isPunct(j, 0x3A) else { return nil }
             j += 1
-            guard j < close, lexed.tokens[j].kind == .ident, let type = DeepType.parse(lexed.text(j)) else {
+            guard j < close, lexed.tokens[j].kind == .ident, let type = DeepType.parse(stripBackticks(lexed.text(j)))
+            else {
                 return nil
             }
             j += 1
@@ -432,7 +503,7 @@ public enum DeepEngine {
         }
         var after = close + 1
         guard after + 2 < n, lexed.tokens[after].kind == .op, lexed.text(after) == "->",
-            lexed.tokens[after + 1].kind == .ident, let ret = DeepType.parse(lexed.text(after + 1)),
+            lexed.tokens[after + 1].kind == .ident, let ret = DeepType.parse(stripBackticks(lexed.text(after + 1))),
             lexed.isPunct(after + 2, 0x7B)
         else { return nil }
         after += 2
@@ -441,7 +512,7 @@ public enum DeepEngine {
         if lo < bodyClose, lexed.isIdent(lo, "return") { lo += 1 }
         guard lo < bodyClose else { return nil }
         return Signature(
-            name: lexed.text(f + 1),
+            name: stripBackticks(lexed.text(f + 1)),
             labels: labels,
             params: params,
             returnType: ret,
