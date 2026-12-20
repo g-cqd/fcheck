@@ -9,18 +9,18 @@ carry the same list as a CycloneDX SBOM (`*.sbom.cdx.json`).
 
 | Package | Version | Revision | Direct | License | Source |
 | --- | --- | --- | --- | --- | --- |
-| `aemi` | 0.1.8 | `e9da48d3d816` | yes | MIT | <https://github.com/g-cqd/Aemi.git> |
-| `aemiformal` | 1.1.19 | `e42d774f0422` | yes | MIT | <https://github.com/g-cqd/AemiFormal.git> |
+| `aemi` | 0.1.9 | `0ad5f1dd5e4e` | yes | MIT | <https://github.com/g-cqd/Aemi.git> |
+| `aemiformal` | 1.1.20 | `305edcd80f1b` | yes | MIT | <https://github.com/g-cqd/AemiFormal.git> |
 | `aemijson` | 0.2.9 | `eaa5f84bbc61` | yes | MIT | <https://github.com/g-cqd/AemiJSON.git> |
 | `aemiprotobuf` | 0.1.3 | `0429f5147888` | no | MIT | <https://github.com/g-cqd/AemiProtobuf.git> |
 | `aemiregex` | 0.1.2 | `9fd96954b941` | no | MIT | <https://github.com/g-cqd/AemiRegex.git> |
-| `analyzerkit` | — | `8e316a4e9bd2` | yes | MIT | <https://github.com/g-cqd/AnalyzerKit.git> |
-| `contracts` | 0.2.7 | `3b54ed653b72` | yes | MIT | <https://github.com/g-cqd/Contracts.git> |
+| `analyzerkit` | — | `7083bf400b62` | yes | MIT | <https://github.com/g-cqd/AnalyzerKit.git> |
+| `contracts` | 0.2.8 | `8c59e90a7572` | yes | MIT | <https://github.com/g-cqd/Contracts.git> |
 | `indexstore-db` | — | `0390867818c2` | no | Apache-2.0 WITH Swift-exception | <https://github.com/swiftlang/indexstore-db.git> |
 | `projectkit` | 0.1.0 | `684036a8413e` | no | MIT | <https://github.com/g-cqd/ProjectKit.git> |
 | `swift-argument-parser` | 1.8.2 | `6a52f3251125` | yes | Apache-2.0 WITH Swift-exception | <https://github.com/apple/swift-argument-parser.git> |
 | `swift-asn1` | 1.7.6 | `811e7af3a182` | no | Apache-2.0 | <https://github.com/apple/swift-asn1.git> |
-| `swift-collections` | 1.7.6 | `88754449ab76` | no | Apache-2.0 WITH Swift-exception | <https://github.com/apple/swift-collections.git> |
+| `swift-collections` | 1.7.8 | `c423e344e9d8` | no | Apache-2.0 WITH Swift-exception | <https://github.com/apple/swift-collections.git> |
 | `swift-crypto` | 5.2.0 | `b0b1963823fe` | no | Apache-2.0 | <https://github.com/apple/swift-crypto.git> |
 | `swift-lmdb` | — | `7f4ee9451099` | no | OLDAP-2.8 | <https://github.com/swiftlang/swift-lmdb.git> |
 | `swift-subprocess` | 1.0.2 | `dbe21bd7dfd4` | no | Apache-2.0 | <https://github.com/swiftlang/swift-subprocess.git> |
