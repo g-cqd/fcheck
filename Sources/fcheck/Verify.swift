@@ -31,6 +31,14 @@ struct Verify: AsyncParsableCommand {
     @Option(help: "Per-obligation solver timeout in seconds (default: 30).")
     var timeoutSeconds: Int = 30
 
+    @Option(
+        help: ArgumentHelp(
+            "`auto` (default): swift-syntax, and for files beyond its safe depth limits the non-recursive deep engine; `deep`: only the deep engine (integer/Bool single-expression functions); `swiftsyntax`: no fallback.",
+            valueName: "engine"
+        )
+    )
+    var engine: String = "auto"
+
     @Flag(help: "Skip running the SMT solver (useful with --emit-*).")
     var noSolve = false
 
@@ -113,6 +121,19 @@ struct Verify: AsyncParsableCommand {
         let contracts: [PreparedContract]
     }
 
+    private static func deepPrepared(_ source: String, path: String) -> [PreparedContract] {
+        DeepEngine.contractsForCLI(in: source).map {
+            PreparedContract(
+                name: $0.name,
+                qualifiedName: $0.qualifiedName,
+                path: path,
+                line: $0.line,
+                unit: $0.unit,
+                error: $0.error
+            )
+        }
+    }
+
     func run() async throws {
         let cwd = FileManager.default.currentDirectoryPath
         let roots = paths.isEmpty ? ["."] : paths
@@ -127,6 +148,7 @@ struct Verify: AsyncParsableCommand {
         let emitRocqOpt = emitRocq
         let emitChecksOpt = emitChecks
         let modName = moduleName
+        let engineMode = engine
 
         // Report #20 §2: run ALL SwiftSyntax parsing, contract scanning, operator folding, VC
         // generation, artifact emission, AND syntax-tree deallocation on the 32 MB worker pool so
@@ -134,16 +156,25 @@ struct Verify: AsyncParsableCommand {
         // cooperative async task thread!
         let batch: PreparedBatch = SafeSwiftParser.runOnLargeStack {
             var scans: [SpecScan] = []
+            var deepContracts: [PreparedContract] = []
             var readErrors: [(path: String, reason: String)] = []
             for file in files {
                 do {
                     let bytes = try BoundedFileReader.read(path: file, cap: 16 << 20)
                     let src = String(decoding: bytes, as: UTF8.self)
+                    if engineMode == "deep" {
+                        deepContracts += Self.deepPrepared(src, path: file)
+                        continue
+                    }
                     switch SafeSwiftParser.parse(source: src, rejectSyntaxErrors: true) {
                     case .parsed(let tree):
                         scans.append(SpecScan(path: file, source: tree))
                     case .nestingLimitExceeded(let reason):
-                        readErrors.append((path: file, reason: reason))
+                        if engineMode == "auto", reason != SafeSwiftParser.syntaxErrorsReason {
+                            deepContracts += Self.deepPrepared(src, path: file)
+                        } else {
+                            readErrors.append((path: file, reason: reason))
+                        }
                     }
                 } catch {
                     readErrors.append((path: file, reason: "\(error)"))
@@ -201,6 +232,7 @@ struct Verify: AsyncParsableCommand {
                     )
                 }
             }
+            prepared += deepContracts
             return PreparedBatch(readErrors: readErrors, emittedTargets: targets, contracts: prepared)
         }
 

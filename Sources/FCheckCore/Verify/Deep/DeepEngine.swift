@@ -1,0 +1,493 @@
+/// A public projection of the deep engine's per-function results for the `fcheck verify` command.
+public struct DeepContractReport: Sendable {
+    public var name: String
+    public var qualifiedName: String
+    public var line: Int
+    public var unit: BitVecVCGen.GeneratedUnit?
+    public var error: String?
+}
+
+extension DeepEngine {
+    public static func contractsForCLI(in source: String) -> [DeepContractReport] {
+        contracts(in: source).map {
+            DeepContractReport(
+                name: $0.name,
+                qualifiedName: $0.qualifiedName,
+                line: $0.line,
+                unit: $0.unit,
+                error: $0.error
+            )
+        }
+    }
+}
+
+/// The result of verifying one `@Spec` function with the deep engine.
+struct DeepContractResult: Sendable {
+    var name: String
+    var qualifiedName: String
+    var line: Int
+    var unit: BitVecVCGen.GeneratedUnit?
+    var error: String?
+}
+
+/// A verification engine for the integer / Bool expression subset that never recurses and never builds a Swift
+/// syntax tree: an iterative lexer, a shunting-yard parser over a flat arena, and a `define-fun` lowering. Its cost
+/// is linear in the text and its nesting depth is bounded by memory only, so a file that `swift-syntax` cannot
+/// safely parse is still verified exactly (or reported, per function, as outside the subset: it never skips a
+/// `@Spec` silently).
+public enum DeepEngine {
+    private struct Signature {
+        var name: String
+        var labels: [String]
+        var params: [(name: String, type: DeepType)]
+        var returnType: DeepType
+        var bodyLo: Int
+        var bodyHi: Int
+    }
+
+    /// Verifies every `@Spec` function of `source`; an empty array means the text declares none.
+    static func contracts(in source: String) -> [DeepContractResult] {
+        let lexed = DeepLexer.lex(Array(source.utf8))
+        var results: [DeepContractResult] = []
+        if lexed.malformed {
+            return [
+                DeepContractResult(
+                    name: "<file>",
+                    qualifiedName: "<file>",
+                    line: 1,
+                    unit: nil,
+                    error: "unterminated string, comment or backtick: the deep engine cannot read this file"
+                )
+            ]
+        }
+        for line in lexed.commentSpecLines {
+            results.append(
+                DeepContractResult(
+                    name: "<comment-spec>",
+                    qualifiedName: "<comment-spec>",
+                    line: line,
+                    unit: nil,
+                    error: "comment-form `@fc:spec` is not supported by the deep engine; use `@Spec(...)`"
+                )
+            )
+        }
+        guard let partner = matchBrackets(lexed) else {
+            results.append(
+                DeepContractResult(
+                    name: "<file>",
+                    qualifiedName: "<file>",
+                    line: 1,
+                    unit: nil,
+                    error: "unbalanced brackets: the deep engine cannot read this file"
+                )
+            )
+            return results
+        }
+        let scopes = typeScopes(lexed, partner)
+        var scopeStack: [(close: Int, name: String)] = []
+        var k = 0
+        let n = lexed.tokens.count
+        while k < n {
+            while let top = scopeStack.last, top.close < k { scopeStack.removeLast() }
+            if let name = scopes[k] { scopeStack.append((partner[k], name)) }
+            if lexed.isPunct(k, 0x40), k + 1 < n, lexed.tokens[k + 1].kind == .ident {
+                var last = k + 1
+                while last + 2 < n, lexed.isPunct(last + 1, 0x2E), lexed.tokens[last + 2].kind == .ident { last += 2 }
+                if lexed.text(last) == "Spec" {
+                    results.append(handleSpec(lexed, partner, at: k, nameEnd: last, scope: scopeStack.map(\.name)))
+                }
+            }
+            k += 1
+        }
+        return results
+    }
+
+    // MARK: - Token structure
+
+    /// For each `(` `[` `{`, the index of its closing partner (and back); `nil` when the brackets do not balance.
+    private static func matchBrackets(_ lexed: DeepLexed) -> [Int]? {
+        var partner = [Int](repeating: -1, count: lexed.tokens.count)
+        var stack: [(index: Int, byte: UInt8)] = []
+        for i in lexed.tokens.indices where lexed.tokens[i].kind == .punct {
+            let b = lexed.bytes[lexed.tokens[i].start]
+            switch b {
+            case 0x28, 0x5B, 0x7B: stack.append((i, b))
+            case 0x29, 0x5D, 0x7D:
+                guard let open = stack.popLast() else { return nil }
+                let expected: UInt8 = b == 0x29 ? 0x28 : (b == 0x5D ? 0x5B : 0x7B)
+                guard open.byte == expected else { return nil }
+                partner[open.index] = i
+                partner[i] = open.index
+            default: break
+            }
+        }
+        return stack.isEmpty ? partner : nil
+    }
+
+    /// Maps the index of each type-declaration `{` to the declared type's name.
+    private static func typeScopes(_ lexed: DeepLexed, _ partner: [Int]) -> [Int: String] {
+        var out: [Int: String] = [:]
+        let keywords: Set<String> = ["struct", "class", "enum", "actor", "extension", "protocol"]
+        let n = lexed.tokens.count
+        var i = 0
+        while i + 1 < n {
+            if lexed.tokens[i].kind == .ident, keywords.contains(lexed.text(i)),
+                !(i > 0 && lexed.isPunct(i - 1, 0x2E)), lexed.tokens[i + 1].kind == .ident
+            {
+                var j = i + 2
+                while j < n {
+                    if lexed.isPunct(j, 0x7B) {
+                        out[j] = lexed.text(i + 1)
+                        break
+                    }
+                    if lexed.isPunct(j, 0x28) || lexed.isPunct(j, 0x5B) { j = partner[j] }
+                    if lexed.isPunct(j, 0x7D) || lexed.isPunct(j, 0x3B) { break }
+                    j += 1
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // MARK: - One @Spec function
+
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
+    private static func handleSpec(
+        _ lexed: DeepLexed,
+        _ partner: [Int],
+        at atIndex: Int,
+        nameEnd: Int,
+        scope: [String]
+    ) -> DeepContractResult {
+        let line = lexed.tokens[atIndex].line
+        func failure(_ message: String, name: String = "<spec>") -> DeepContractResult {
+            DeepContractResult(name: name, qualifiedName: name, line: line, unit: nil, error: message)
+        }
+        let n = lexed.tokens.count
+        var requires: [String] = []
+        var ensures: [String] = []
+        var cursor = nameEnd + 1
+        if cursor < n, lexed.isPunct(cursor, 0x28) {
+            let close = partner[cursor]
+            var j = cursor + 1
+            while j < close {
+                guard lexed.tokens[j].kind == .ident, j + 1 < close, lexed.isPunct(j + 1, 0x3A) else {
+                    return failure("unsupported `@Spec` argument list")
+                }
+                let label = lexed.text(j)
+                j += 2
+                var values: [String] = []
+                if j < close, lexed.tokens[j].kind == .string {
+                    guard let s = stringValue(lexed, j) else {
+                        return failure("`@Spec(\(label):)` needs a static string")
+                    }
+                    values = [s]
+                    j += 1
+                } else if j < close, lexed.isPunct(j, 0x5B) {
+                    let end = partner[j]
+                    var m = j + 1
+                    while m < end {
+                        guard lexed.tokens[m].kind == .string, let s = stringValue(lexed, m) else {
+                            return failure("`@Spec(\(label):)` must use static string literals")
+                        }
+                        values.append(s)
+                        m += 1
+                        if m < end, lexed.isPunct(m, 0x2C) { m += 1 }
+                    }
+                    j = end + 1
+                } else {
+                    return failure("`@Spec(\(label):)` must use static string literal(s)")
+                }
+                switch label {
+                case "requires": requires += values
+                case "ensures": ensures += values
+                default: return failure("`@Spec(\(label):)` is not supported by the deep engine")
+                }
+                if j < close, lexed.isPunct(j, 0x2C) { j += 1 }
+            }
+            cursor = close + 1
+        }
+        // Skip further attributes and modifiers up to `func`.
+        var modifiers: [String] = []
+        var guardCount = 0
+        while cursor < n, !lexed.isIdent(cursor, "func") {
+            guardCount += 1
+            if guardCount > 64 { return failure("`@Spec` is not followed by a function declaration") }
+            if lexed.isPunct(cursor, 0x40) {
+                cursor += 2
+                while cursor + 1 < n, lexed.isPunct(cursor, 0x2E), lexed.tokens[cursor + 1].kind == .ident {
+                    cursor += 2
+                }
+                if cursor < n, lexed.isPunct(cursor, 0x28) { cursor = partner[cursor] + 1 }
+                continue
+            }
+            guard lexed.tokens[cursor].kind == .ident else {
+                return failure("`@Spec` is not followed by a function declaration")
+            }
+            let word = lexed.text(cursor)
+            if ["init", "var", "let", "struct", "class", "enum", "subscript", "extension", "protocol"].contains(word)
+                && word != "class"
+            {
+                return failure("`@Spec` on `\(word)` is not supported by the deep engine")
+            }
+            if word == "mutating" { return failure("`mutating` functions are not supported by the deep engine") }
+            modifiers.append(word)
+            cursor += 1
+        }
+        guard cursor + 1 < n, lexed.tokens[cursor + 1].kind == .ident else {
+            return failure("`@Spec` is not followed by a function declaration")
+        }
+        let name = lexed.text(cursor + 1)
+        guard let sig = signature(lexed, partner, funcIndex: cursor) else {
+            return failure("function `\(name)` is outside the deep engine's subset", name: name)
+        }
+        let labels = sig.labels.map { "\($0):" }.joined()
+        let qualified = (scope + ["\(name)(\(labels))"]).joined(separator: ".")
+        _ = modifiers
+        do throws(VCGenError) {
+            let body = try DeepExprParser.parse(lexed, from: sig.bodyLo, to: sig.bodyHi)
+            let unit = try makeUnit(
+                name: name,
+                qualified: qualified,
+                params: sig.params,
+                returnType: sig.returnType,
+                requires: requires,
+                ensures: ensures,
+                body: body
+            )
+            return DeepContractResult(name: name, qualifiedName: qualified, line: line, unit: unit, error: nil)
+        } catch {
+            return DeepContractResult(
+                name: name,
+                qualifiedName: qualified,
+                line: line,
+                unit: nil,
+                error: error.description
+            )
+        }
+    }
+
+    private static func stringValue(_ lexed: DeepLexed, _ index: Int) -> String? {
+        let t = lexed.tokens[index]
+        guard !t.interpolated else { return nil }
+        var raw = Array(lexed.bytes[t.start..<t.end])
+        // Only plain `"..."` literals with `\"` / `\\` escapes are static clauses here.
+        guard raw.count >= 2, raw.first == 0x22, raw.last == 0x22, !(raw.count >= 6 && raw[1] == 0x22) else {
+            return nil
+        }
+        raw.removeFirst()
+        raw.removeLast()
+        var out: [UInt8] = []
+        var i = 0
+        while i < raw.count {
+            if raw[i] == 0x5C {
+                guard i + 1 < raw.count, raw[i + 1] == 0x22 || raw[i + 1] == 0x5C else { return nil }
+                out.append(raw[i + 1])
+                i += 2
+            } else {
+                out.append(raw[i])
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func signature(_ lexed: DeepLexed, _ partner: [Int], funcIndex f: Int) -> Signature? {
+        let n = lexed.tokens.count
+        guard f + 2 < n, lexed.isPunct(f + 2, 0x28) else { return nil }  // generics / operators are out of subset
+        let open = f + 2
+        let close = partner[open]
+        var params: [(name: String, type: DeepType)] = []
+        var labels: [String] = []
+        var j = open + 1
+        while j < close {
+            guard lexed.tokens[j].kind == .ident else { return nil }
+            var label = lexed.text(j)
+            var inner = label
+            j += 1
+            if j < close, lexed.tokens[j].kind == .ident {
+                inner = lexed.text(j)
+                j += 1
+            }
+            guard j + 1 < close + 1, j < close, lexed.isPunct(j, 0x3A) else { return nil }
+            j += 1
+            guard j < close, lexed.tokens[j].kind == .ident, let type = DeepType.parse(lexed.text(j)) else {
+                return nil
+            }
+            j += 1
+            if j < close {
+                guard lexed.isPunct(j, 0x2C) else { return nil }
+                j += 1
+            }
+            if label == "_" { label = "_" }
+            labels.append(label)
+            params.append((inner, type))
+        }
+        var after = close + 1
+        guard after + 2 < n, lexed.tokens[after].kind == .op, lexed.text(after) == "->",
+            lexed.tokens[after + 1].kind == .ident, let ret = DeepType.parse(lexed.text(after + 1)),
+            lexed.isPunct(after + 2, 0x7B)
+        else { return nil }
+        after += 2
+        let bodyClose = partner[after]
+        var lo = after + 1
+        if lo < bodyClose, lexed.isIdent(lo, "return") { lo += 1 }
+        guard lo < bodyClose else { return nil }
+        return Signature(
+            name: lexed.text(f + 1),
+            labels: labels,
+            params: params,
+            returnType: ret,
+            bodyLo: lo,
+            bodyHi: bodyClose
+        )
+    }
+
+    // MARK: - Obligations
+
+    private static func clauseArena(_ clause: String) throws(VCGenError) -> DeepArena {
+        let lexed = DeepLexer.lex(Array(clause.utf8))
+        guard !lexed.malformed, !lexed.tokens.isEmpty else {
+            throw .unsupported("malformed clause `\(clause.prefix(60))`")
+        }
+        return try DeepExprParser.parse(lexed, from: 0, to: lexed.tokens.count)
+    }
+
+    private static func shorten(_ text: String) -> String {
+        text.count <= 80 ? text : String(text.prefix(77)) + "..."
+    }
+
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
+    private static func makeUnit(
+        name: String,
+        qualified: String,
+        params: [(name: String, type: DeepType)],
+        returnType: DeepType,
+        requires: [String],
+        ensures: [String],
+        body: DeepArena
+    ) throws(VCGenError) -> BitVecVCGen.GeneratedUnit {
+        var seen = Set<String>()
+        var decls: [String] = []
+        var env: [String: (term: String, type: DeepType)] = [:]
+        for p in params {
+            guard seen.insert(p.name).inserted, p.name != "result" else {
+                throw .unsupported("duplicate or reserved parameter name `\(p.name)`")
+            }
+            let ident = BitVecVCGen.smtIdent(p.name)
+            decls.append("(declare-const \(ident) \(p.type.smtSort))")
+            env[p.name] = (ident, p.type)
+        }
+        var lowering = DeepLowering()
+        var reqTerms: [String] = []
+        for clause in requires {
+            let arena = try clauseArena(clause)
+            let lowered = try lowering.lower(arena, expected: .bool, env: env, rootGuard: "true", checkTraps: false)
+            reqTerms.append(lowered.term)
+        }
+        let pre = lowering.define("Bool", BitVecVCGen.smtAnd(reqTerms))
+        let reqDefs = lowering.takeDefs()
+
+        let lowBody = try lowering.lower(body, expected: returnType, env: env, rootGuard: pre, checkTraps: true)
+        let resultName = "|$result|"
+        var bodyDefs = lowering.takeDefs()
+        bodyDefs.append("(define-fun \(resultName) () \(returnType.smtSort) \(lowBody.term))")
+
+        var resultEnv = env
+        resultEnv["result"] = (resultName, returnType)
+
+        struct Plan {
+            var id: String
+            var kind: ProofObligation.Kind
+            var description: String
+            var defs: [String]
+            var assertion: String
+            var expected: String
+        }
+        var plans: [Plan] = [
+            Plan(
+                id: "\(name)_non_vacuity",
+                kind: .nonVacuity,
+                description: "preconditions of `\(qualified)` are satisfiable (non-vacuous)",
+                defs: reqDefs,
+                assertion: pre,
+                expected: "sat"
+            )
+        ]
+        func violation(_ checks: [DeepCheck]) -> String {
+            "(or \(checks.map { "(and \($0.guardTerm) (not \($0.ok)))" }.joined(separator: " ")))"
+        }
+        if !lowBody.checks.isEmpty {
+            plans.append(
+                Plan(
+                    id: "\(name)_trap-freedom_body",
+                    kind: .trapFreedom,
+                    description: "none of the \(lowBody.checks.count) checked operations in the body can trap",
+                    defs: reqDefs + bodyDefs,
+                    assertion: violation(lowBody.checks),
+                    expected: "unsat"
+                )
+            )
+        }
+        for (index, clause) in ensures.enumerated() {
+            let arena = try clauseArena(clause)
+            let lowered = try lowering.lower(arena, expected: .bool, env: resultEnv, rootGuard: pre, checkTraps: true)
+            let clauseDefs = lowering.takeDefs()
+            plans.append(
+                Plan(
+                    id: "\(name)_ensures_\(index + 1)",
+                    kind: .postcondition,
+                    description: "postcondition `\(shorten(clause))` holds on all exit paths",
+                    defs: reqDefs + bodyDefs + clauseDefs,
+                    assertion: "(and \(pre) (not \(lowered.term)))",
+                    expected: "unsat"
+                )
+            )
+            if !lowered.checks.isEmpty {
+                plans.append(
+                    Plan(
+                        id: "\(name)_trap-freedom_ensures_\(index + 1)",
+                        kind: .trapFreedom,
+                        description:
+                            "none of the \(lowered.checks.count) checked operations in postcondition \(index + 1) can trap",
+                        defs: reqDefs + bodyDefs + clauseDefs,
+                        assertion: violation(lowered.checks),
+                        expected: "unsat"
+                    )
+                )
+            }
+        }
+
+        var obligations: [ProofObligation] = []
+        var combined = [
+            "; id: \(name)",
+            "; claim: formal contract and trap-freedom proof for \(qualified) (deep engine)",
+            "; expect: \(plans.map(\.expected).joined(separator: " "))",
+            "(set-logic QF_BV)",
+        ]
+        combined += decls
+        for plan in plans {
+            var lines = ["; \(plan.kind.rawValue): \(plan.description)", "(set-logic QF_BV)"] + decls + plan.defs
+            lines += ["(assert \(plan.assertion))", "(check-sat)"]
+            if plan.expected == "unsat" { lines.append("(get-model)") }
+            obligations.append(
+                ProofObligation(
+                    id: plan.id,
+                    kind: plan.kind,
+                    description: plan.description,
+                    smt2: lines.joined(separator: "\n") + "\n",
+                    expected: plan.expected
+                )
+            )
+            combined += ["", "; obligation: \(plan.id) (\(plan.description))", "(push)"] + plan.defs
+            combined += ["(assert \(plan.assertion))", "(check-sat)", "(pop)"]
+        }
+        return BitVecVCGen.GeneratedUnit(
+            functionName: name,
+            qualifiedName: qualified,
+            obligations: obligations,
+            combinedSMT2: combined.joined(separator: "\n") + "\n"
+        )
+    }
+}

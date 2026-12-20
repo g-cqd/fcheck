@@ -20,6 +20,9 @@ public enum SafeSwiftParser {
         case nestingLimitExceeded(reason: String)
     }
 
+    /// The refusal reason for a file that `SwiftParser` reports syntax errors for (never routed to the deep engine).
+    public static let syntaxErrorsReason = "source file contains Swift syntax errors"
+
     /// Maximum safe nesting/chain limits before invoking `SwiftParser`.
     public static let maxSafeStructureDepth = 200
     public static let maxSafeBracketDepth = 14
@@ -563,7 +566,7 @@ public enum SafeSwiftParser {
             )
         }
         if rejectSyntaxErrors && tree.hasError {
-            return .nestingLimitExceeded(reason: "source file contains Swift syntax errors")
+            return .nestingLimitExceeded(reason: syntaxErrorsReason)
         }
         return .parsed(tree)
     }
