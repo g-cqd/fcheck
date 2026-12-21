@@ -29,7 +29,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
-            revision: "eab2e392ccb0376a6eacf6ae641769eacf1d87f6"
+            revision: "114dee7636bc44b45cecabaf2dd0b7f8a6c074ac"
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
