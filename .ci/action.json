@@ -32,13 +32,18 @@
   "commands": [
     {
       "id": "self-analysis",
-      "run": "swift run fcheck check Sources",
       "after": "linux-debug",
-      "title": "Quality · Self Analysis"
+      "title": "Quality · Self Analysis",
+      "selfAnalysis": {
+        "product": "fcheck",
+        "arguments": [
+          "check",
+          "Sources"
+        ]
+      }
     },
     {
       "id": "doc-options",
-      "run": "swift build --product fcheck && .ci/swift-ci options \"$(swift build --show-bin-path)/fcheck\" README.md docs",
       "title": "Documentation · Options",
       "paths": [
         "README.md",
@@ -48,7 +53,14 @@
         "Package.resolved",
         ".ci/action.json"
       ],
-      "os": "linux"
+      "os": "linux",
+      "docOptions": {
+        "product": "fcheck",
+        "paths": [
+          "README.md",
+          "docs"
+        ]
+      }
     },
     {
       "id": "determinism",
