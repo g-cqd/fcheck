@@ -29,7 +29,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
-            revision: "b1d3bdbd3cca07d806fd57a6768e751652b1bb77"
+            revision: "7e532766cd8de3760981740e17233233b93ce6f5"
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
@@ -37,7 +37,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/g-cqd/Contracts.git",
-            from: "0.2.8"
+            from: "0.2.9"
         ),
     ],
     targets: [
