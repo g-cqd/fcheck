@@ -21,11 +21,18 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: swift:6.4.1-noble
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
+
+      - name: Restore SwiftPM build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: fcheck-o5-release-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: fcheck-o5-release-
 
       - name: Run VerifySoundnessTests & VerifyTests
         run: |
