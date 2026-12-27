@@ -22,18 +22,18 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax.git", exact: "604.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
-        .package(url: "https://github.com/g-cqd/Aemi.git", from: "0.1.14"),
+        .package(url: "https://github.com/g-cqd/Aemi.git", from: "0.1.15"),
         .package(
             url: "https://github.com/g-cqd/AemiJSON.git",
-            from: "0.2.12"
+            from: "0.2.13"
         ),
         .package(
             url: "https://github.com/g-cqd/AnalyzerKit.git",
-            revision: "7e532766cd8de3760981740e17233233b93ce6f5"
+            revision: "aa5d67ef42382012a11cb207cdfa5915488eb371"
         ),
         .package(
             url: "https://github.com/g-cqd/AemiFormal.git",
-            from: "1.1.20"
+            from: "1.1.21"
         ),
         .package(
             url: "https://github.com/g-cqd/Contracts.git",
