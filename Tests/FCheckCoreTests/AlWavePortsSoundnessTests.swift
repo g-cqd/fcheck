@@ -213,7 +213,9 @@ struct AlWavePortsSoundnessTests {
                 }
                 func deadlockManual() async {
                     lock.lock()
-                    await work()
+                    if true {
+                        await work()
+                    }
                     lock.unlock()
                 }
             }
@@ -226,6 +228,46 @@ struct AlWavePortsSoundnessTests {
         #expect(byRule[.nanComparison]?.count == 2)
         #expect(byRule[.invalidShiftOrDiv]?.count == 3)
         #expect(byRule[.lockHeldAcrossAwait]?.count == 2)
+    }
+
+    @Test("Spawning Task / Task.detached with await inside withLock or lock()...unlock() is not flagged")
+    func coalescingTaskInsideLockHasZeroFalsePositives() {
+        let safeCoalescing = """
+            import Foundation
+
+            final class Renewal: @unchecked Sendable {
+                let lock = NSLock()
+                var running: Task<Bool, Never>?
+                func renewNow() async -> Bool { true }
+                func work() async {}
+
+                func coalesceWithLock() async -> Bool {
+                    let task = lock.withLock { () -> Task<Bool, Never> in
+                        if let running { return running }
+                        let started = Task { await self.renewNow() }
+                        running = started
+                        return started
+                    }
+                    return await task.value
+                }
+
+                func coalesceDetached() async {
+                    let task = lock.withLock {
+                        Task.detached { await self.work() }
+                    }
+                    await task.value
+                }
+
+                func coalesceManualLock() async {
+                    lock.lock()
+                    let t = Task { await self.work() }
+                    lock.unlock()
+                    await t.value
+                }
+            }
+            """
+        let findings = SafetyHazardAnalysis.analyze(sources: [("renewal.swift", safeCoalescing)])
+        #expect(findings.isEmpty, "unexpected findings on safe Task-spawning lock patterns: \(findings)")
     }
 
     @Test("SafetyHazardAnalysis emits zero false positives on properly guarded code")

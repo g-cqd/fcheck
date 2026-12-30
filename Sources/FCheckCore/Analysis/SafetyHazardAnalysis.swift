@@ -55,6 +55,7 @@ public enum SafetyHazardAnalysis {
         private var scopeStack: [FunctionScope] = [FunctionScope()]
         private var lockClosureDepth = 0
         private var lockClosureName: String = ""
+        private var savedLockDepthStack: [(depth: Int, name: String)] = []
 
         private var currentFunction: String { scopeStack.last?.name ?? "<top-level>" }
         private var floatVars: Set<String> {
@@ -231,18 +232,46 @@ public enum SafetyHazardAnalysis {
             return .visitChildren
         }
 
+        override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+            // A nested closure inside `withLock { ... }` (such as `Task { await ... }` or `Task.detached { ... }`)
+            // executes asynchronously / outside the lock scope; suspend the outer lock context while still
+            // checking all hazards (including any inner lock held across await) inside the closure.
+            savedLockDepthStack.append((lockClosureDepth, lockClosureName))
+            lockClosureDepth = 0
+            lockClosureName = ""
+            return .visitChildren
+        }
+
+        override func visitPost(_ node: ClosureExprSyntax) {
+            if let prev = savedLockDepthStack.popLast() {
+                lockClosureDepth = prev.depth
+                lockClosureName = prev.name
+            }
+        }
+
         // MARK: - Rule 1 (`unguarded-fp-to-int-cast`) & Rule 4 (`lock-held-across-await` closure)
 
         override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
             // Track lock closures (`withLock { ... }`) for `lock-held-across-await`.
+            // Walk the lock closure's `.statements` directly so direct `await` (including inside
+            // `if`/`for`/`while`/`do`/`switch`) is caught while nested closures (`Task { await ... }`)
+            // hit `visit(_: ClosureExprSyntax)` and suspend the outer lock context.
             if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
                 Self.lockClosures.contains(member.declName.baseName.text)
             {
                 let prevName = lockClosureName
                 lockClosureName = member.base?.trimmedDescription ?? member.declName.baseName.text
                 lockClosureDepth += 1
-                if let trailing = node.trailingClosure { walk(trailing) }
-                for arg in node.arguments { walk(arg) }
+                if let trailing = node.trailingClosure {
+                    walk(trailing.statements)
+                }
+                for arg in node.arguments {
+                    if let closure = arg.expression.as(ClosureExprSyntax.self) {
+                        walk(closure.statements)
+                    } else {
+                        walk(arg)
+                    }
+                }
                 lockClosureDepth -= 1
                 lockClosureName = prevName
                 return .skipChildren
