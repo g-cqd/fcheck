@@ -1,16 +1,20 @@
 public import ProjectModel
 
-/// fcheck's model rules: what `check` reports.
+/// fcheck's model and safety rules: what `check` reports.
 public enum RuleID: String, CaseIterable, Codable, Sendable {
     case reentrancy
     case lockGap = "lock-gap"
     case staleIndex = "stale-index"
+    case unguardedFpToIntCast = "unguarded-fp-to-int-cast"
+    case nanComparison = "nan-comparison"
+    case invalidShiftOrDiv = "invalid-shift-or-div"
+    case lockHeldAcrossAwait = "lock-held-across-await"
 
-    /// A finding that traps is an error; the interleavings are warnings.
+    /// A finding that traps or deadlocks is an error; interleavings and unguarded casts are warnings.
     public var defaultSeverity: Severity {
         switch self {
-        case .reentrancy, .lockGap: .warning
-        case .staleIndex: .error
+        case .reentrancy, .lockGap, .unguardedFpToIntCast: .warning
+        case .staleIndex, .nanComparison, .invalidShiftOrDiv, .lockHeldAcrossAwait: .error
         }
     }
 
@@ -23,6 +27,14 @@ public enum RuleID: String, CaseIterable, Codable, Sendable {
             "A method writes lock-guarded state on the strength of a check made under an earlier acquisition."
         case .staleIndex:
             "An actor method takes an index into a member collection, awaits, then uses the index on that member."
+        case .unguardedFpToIntCast:
+            "A floating-point value is converted to an integer without a finiteness and exact power-of-two range guard."
+        case .nanComparison:
+            "A value is compared to `.nan` with `==` or `!=`, which is always false or true under IEEE-754."
+        case .invalidShiftOrDiv:
+            "A constant division/remainder by zero, signed `MIN / -1`, or out-of-width shift will trap at runtime."
+        case .lockHeldAcrossAwait:
+            "An `await` suspension point executes while a synchronous lock is held, risking thread-pool deadlock."
         }
     }
 
@@ -60,6 +72,38 @@ public enum RuleID: String, CaseIterable, Codable, Sendable {
 
             Look the index up again by identity after the `await` (`firstIndex(where: { $0.id == id })`), and leave \
             when it is gone.
+            """
+        case .unguardedFpToIntCast:
+            """
+            Swift's `Int(x)`, `Int64(x)`, `UInt64(x)`, `Int32(x)`, etc. trap at runtime if `x` is `NaN`, infinite, or \
+            outside the target integer's range—including IEEE-754 rounding-up boundaries like `Double(Int64.max)` \
+            (`9223372036854775808.0 == 2^63`), which rounds up past `Int64.max` and still traps.
+
+            Use `CheckedFloatCast.toInt64(x)` (from `Contracts`), `Int(exactly:)`, or guard `x.isFinite` with an \
+            exclusive power-of-two upper bound (`x >= -0x1p63 && x < 0x1p63`) before converting.
+            """
+        case .nanComparison:
+            """
+            Under IEEE-754 floating-point semantics, `x == .nan` is always `false` and `x != .nan` is always `true`, \
+            even when `x` is `NaN`.
+
+            Replace direct `.nan` comparisons with `x.isNaN` or `!x.isNaN`.
+            """
+        case .invalidShiftOrDiv:
+            """
+            Dividing or taking remainder by `0`, dividing a signed integer's `.min` by `-1`, or shifting by a negative \
+            amount or an amount greater than or equal to the integer's bit width traps or silently zeroes values.
+
+            Guard divisors and shift counts before the operation, or use masking shifts (`&<<`, `&>>`) when wraparound \
+            shift semantics are intended.
+            """
+        case .lockHeldAcrossAwait:
+            """
+            Holding a synchronous lock (`NSLock`, `OSAllocatedUnfairLock`, `Mutex`, `os_unfair_lock`, `pthread_mutex`) \
+            across an `await` violates Swift Concurrency's forward-progress contract: the suspended task can resume on \
+            another thread (breaking thread-affine locks) or starve the cooperative thread pool into a deadlock.
+
+            Copy or snapshot the needed values under the lock, release the lock, then perform the `await`.
             """
         }
     }

@@ -1,5 +1,5 @@
 {
-  "originHash" : "449eb4e65162f07feaa069a24e35375fede97158933d255959575edfcab12068",
+  "originHash" : "fb600d9dbbacda4972a457bd6b0094e5c19f9502fd61900018a70d01f8b649c7",
   "pins" : [
     {
       "identity" : "aemi",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/AemiFormal.git",
       "state" : {
-        "revision" : "cc1cd89a3d494ec76aacd816cdcd38e7ad3e1545",
-        "version" : "1.1.21"
+        "revision" : "8978c397418524adfe257e10501c4616738dc58e",
+        "version" : "1.2.0"
       }
     },
     {
@@ -59,8 +59,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/g-cqd/Contracts.git",
       "state" : {
-        "revision" : "77ce0c7027be3906be77ef919074e420f841fc20",
-        "version" : "0.2.9"
+        "revision" : "d0fd7d737bfaf2184fa1dbca227823ef72563101",
+        "version" : "0.3.0"
       }
     },
     {

@@ -16,6 +16,26 @@ public struct Finding: Codable, Sendable, Hashable {
     public let member: String
     public let message: String
 
+    public init(
+        rule: RuleID,
+        severity: Severity,
+        path: String,
+        line: Int,
+        column: Int = 1,
+        function: String,
+        member: String,
+        message: String
+    ) {
+        self.rule = rule
+        self.severity = severity
+        self.path = path
+        self.line = line
+        self.column = column
+        self.function = function
+        self.member = member
+        self.message = message
+    }
+
     public init(_ finding: ReentrancyFinding, severity: Severity) {
         rule = finding.kind.rule
         self.severity = severity

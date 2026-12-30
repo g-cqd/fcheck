@@ -133,7 +133,24 @@ struct Check: AsyncParsableCommand {
         if causal.inconclusive > 0 {
             note("\(ToolInfo.name): \(causal.inconclusive) method(s) with a write the analysis could not decide")
         }
-        let checked = CheckResult(loaded.facts, configuration: configuration, causal: causal.findings)
+        let hazardRules: [RuleID] = [.unguardedFpToIntCast, .nanComparison, .invalidShiftOrDiv, .lockHeldAcrossAwait]
+        let extraFindings: [Finding]
+        if hazardRules.contains(where: { configuration.isEnabled($0) }) {
+            let hazardSources = loaded.paths.compactMap { path in
+                (try? String(contentsOfFile: path, encoding: .utf8)).map { (path: path, source: $0) }
+            }
+            extraFindings = SafeSwiftParser.runOnLargeStack {
+                SafetyHazardAnalysis.analyze(sources: hazardSources)
+            }
+        } else {
+            extraFindings = []
+        }
+        let checked = CheckResult(
+            loaded.facts,
+            configuration: configuration,
+            causal: causal.findings,
+            extraFindings: extraFindings
+        )
         var findings = checked.findings
         let root = RepositoryRoot.common(of: findings.map(\.path)) ?? RepositoryRoot.common(of: corpus.input.paths)
         let fingerprint = { (finding: Finding) in finding.fingerprint(root: root) }
@@ -215,7 +232,9 @@ struct Check: AsyncParsableCommand {
         )
         if output.timings {
             for (phase, seconds) in timings.sorted(by: { $0.key < $1.key }) {
-                note("\(ToolInfo.name): timing: \(phase) \(Int((seconds * 1000).rounded())) ms")
+                let scaled = (seconds * 1000).rounded()
+                let ms = (scaled.isFinite && scaled >= -0x1p63 && scaled < 0x1p63) ? Int(scaled) : 0
+                note("\(ToolInfo.name): timing: \(phase) \(ms) ms")
             }
         }
         let errors = findings.count { $0.severity == .error }

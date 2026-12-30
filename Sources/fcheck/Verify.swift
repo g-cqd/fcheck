@@ -7,6 +7,7 @@ import ProcessSupport
 import ProjectModel
 import SourceCorpus
 import SwiftParser
+import SwiftSyntax
 
 #if canImport(FoundationEssentials)
     import FoundationEssentials
@@ -75,6 +76,9 @@ struct Verify: AsyncParsableCommand {
     )
     var auditSil = false
 
+    @Flag(help: "Print proof-strength tier breakdown (T0/T1/T2/T3), vacuity, and call-site stats.")
+    var stats = false
+
     @Option(help: "xcode or json.")
     var format: String = "xcode"
 
@@ -92,6 +96,7 @@ struct Verify: AsyncParsableCommand {
         let function: String
         let path: String
         let line: Int
+        let tier: String
         let status: String
         let obligations: [ObligationResult]
         let silTraps: [String]?
@@ -111,6 +116,7 @@ struct Verify: AsyncParsableCommand {
         let qualifiedName: String
         let path: String
         let line: Int
+        let tier: ProofStrengthTier
         let unit: BitVecVCGen.GeneratedUnit?
         let error: String?
     }
@@ -119,6 +125,7 @@ struct Verify: AsyncParsableCommand {
         let readErrors: [(path: String, reason: String)]
         let emittedTargets: [(path: String, content: String)]
         let contracts: [PreparedContract]
+        let callSiteViolations: [CallSiteViolation]
     }
 
     private static func deepPrepared(
@@ -132,6 +139,7 @@ struct Verify: AsyncParsableCommand {
                 qualifiedName: $0.qualifiedName,
                 path: path,
                 line: $0.line,
+                tier: .tier1RangeBounds,
                 unit: $0.unit,
                 error: $0.error
             )
@@ -160,6 +168,7 @@ struct Verify: AsyncParsableCommand {
         let emitChecksOpt = emitChecks
         let modName = moduleName
         let engineMode = engine
+        let runCallSiteAudit = !noSolve && solver == "aemiformal"
 
         // Report #20 §2: run ALL SwiftSyntax parsing, contract scanning, operator folding, VC
         // generation, artifact emission, AND syntax-tree deallocation on the 32 MB worker pool so
@@ -167,6 +176,7 @@ struct Verify: AsyncParsableCommand {
         // cooperative async task thread!
         let batch: PreparedBatch = SafeSwiftParser.runOnLargeStack {
             var scans: [SpecScan] = []
+            var parsedSources: [(path: String, tree: SourceFileSyntax)] = []
             var deepSources: [(path: String, src: String)] = []
             var readErrors: [(path: String, reason: String)] = []
             for file in files {
@@ -179,6 +189,7 @@ struct Verify: AsyncParsableCommand {
                     }
                     switch SafeSwiftParser.parse(source: src, rejectSyntaxErrors: true) {
                     case .parsed(let tree):
+                        parsedSources.append((path: file, tree: tree))
                         scans.append(SpecScan(path: file, source: tree))
                     case .nestingLimitExceeded(let reason):
                         if engineMode == "auto", reason != SafeSwiftParser.syntaxErrorsReason {
@@ -249,6 +260,7 @@ struct Verify: AsyncParsableCommand {
             var prepared: [PreparedContract] = []
             prepared.reserveCapacity(verifiable.count)
             for contract in verifiable {
+                let tier = ProofTierClassifier.classify(contract, catalog: catalog)
                 do {
                     let unit = try BitVecVCGen.generate(for: contract, catalog: catalog)
                     prepared.append(
@@ -257,6 +269,7 @@ struct Verify: AsyncParsableCommand {
                             qualifiedName: contract.qualifiedName,
                             path: contract.path,
                             line: contract.line,
+                            tier: tier,
                             unit: unit,
                             error: nil
                         )
@@ -268,6 +281,7 @@ struct Verify: AsyncParsableCommand {
                             qualifiedName: contract.qualifiedName,
                             path: contract.path,
                             line: contract.line,
+                            tier: tier,
                             unit: nil,
                             error: "\(error)"
                         )
@@ -275,10 +289,19 @@ struct Verify: AsyncParsableCommand {
                 }
             }
             prepared += deepContracts
-            return PreparedBatch(readErrors: readErrors, emittedTargets: targets, contracts: prepared)
+            let callSiteViolations =
+                runCallSiteAudit
+                ? CallSitePreconditionAudit.audit(sources: parsedSources, catalog: catalog)
+                : []
+            return PreparedBatch(
+                readErrors: readErrors,
+                emittedTargets: targets,
+                contracts: prepared,
+                callSiteViolations: callSiteViolations
+            )
         }
 
-        var anyFailed = !batch.readErrors.isEmpty
+        var anyFailed = !batch.readErrors.isEmpty || !batch.callSiteViolations.isEmpty
         for err in batch.readErrors {
             write(
                 "\(err.path):1:1: error: [verify-unreadable] cannot read source file: \(err.reason)\n",
@@ -290,8 +313,11 @@ struct Verify: AsyncParsableCommand {
         }
         var results: [FunctionResult] = []
         var smtFiles: [String: String] = [:]
+        var verifyStats = VerifyStats(callSiteViolations: batch.callSiteViolations.count)
 
         for contract in batch.contracts {
+            verifyStats.totalFunctions += 1
+            verifyStats.record(tier: contract.tier)
             let silTraps: [String]? =
                 if auditSil, let funcs = silByFile[contract.path],
                     let matched = SILParser.find(functionName: contract.name, in: funcs)
@@ -302,14 +328,23 @@ struct Verify: AsyncParsableCommand {
                 }
             if let unit = contract.unit {
                 smtFiles["\(contract.name).smt2"] = unit.combinedSMT2
-                let (obResults, fnFailed) = try await evaluateObligations(unit.obligations)
+                let (obResults, fnFailed, isVacuous) = try await evaluateObligations(unit.obligations)
                 if fnFailed { anyFailed = true }
+                if isVacuous {
+                    verifyStats.vacuous += 1
+                    verifyStats.failed += 1
+                } else if fnFailed {
+                    verifyStats.failed += 1
+                } else if !noSolve {
+                    verifyStats.proved += 1
+                }
                 results.append(
                     FunctionResult(
                         function: contract.qualifiedName,
                         path: contract.path,
                         line: contract.line,
-                        status: fnFailed ? "failed" : (noSolve ? "generated" : "proved"),
+                        tier: contract.tier.label,
+                        status: isVacuous ? "vacuous" : (fnFailed ? "failed" : (noSolve ? "generated" : "proved")),
                         obligations: obResults,
                         silTraps: silTraps,
                         error: nil
@@ -317,11 +352,13 @@ struct Verify: AsyncParsableCommand {
                 )
             } else {
                 anyFailed = true
+                verifyStats.unsupported += 1
                 results.append(
                     FunctionResult(
                         function: contract.qualifiedName,
                         path: contract.path,
                         line: contract.line,
+                        tier: contract.tier.label,
                         status: "unsupported",
                         obligations: [],
                         silTraps: silTraps,
@@ -336,11 +373,13 @@ struct Verify: AsyncParsableCommand {
                 anyFailed = try emitOrCheck(content, at: smtDir + "/" + name) || anyFailed
             }
         }
-        report(results)
+        report(results, callSiteViolations: batch.callSiteViolations, stats: verifyStats)
         if anyFailed { throw ExitCode(ExitStatus.findings.rawValue) }
     }
 
-    private func evaluateObligations(_ obligations: [ProofObligation]) async throws -> ([ObligationResult], Bool) {
+    private func evaluateObligations(
+        _ obligations: [ProofObligation]
+    ) async throws -> (results: [ObligationResult], failed: Bool, vacuous: Bool) {
         if noSolve {
             let generated = obligations.map {
                 ObligationResult(
@@ -351,16 +390,36 @@ struct Verify: AsyncParsableCommand {
                     counterexample: nil
                 )
             }
-            return (generated, false)
+            return (generated, false, false)
         }
         var results: [ObligationResult] = []
         var failed = false
+        var vacuous = false
         for ob in obligations {
+            // Honest proof accounting: once preconditions prove UNSAT (`spec-vacuous-requires`), do NOT
+            // mark downstream `false => ensures` obligations as `"proved"`!
+            if vacuous {
+                results.append(
+                    ObligationResult(
+                        id: ob.id,
+                        kind: ob.kind.rawValue,
+                        description: ob.description,
+                        status: "vacuous-skipped",
+                        counterexample: "skipped because preconditions are unsatisfiable"
+                    )
+                )
+                continue
+            }
             let outcome = try await solve(ob)
-            if outcome.status != "proved" { failed = true }
+            if outcome.status != "proved" {
+                failed = true
+                if ob.kind == .nonVacuity {
+                    vacuous = true
+                }
+            }
             results.append(outcome)
         }
-        return (results, failed)
+        return (results, failed, vacuous)
     }
 
     private func emitOrCheck(_ content: String, at path: String) throws -> Bool {
@@ -429,16 +488,30 @@ struct Verify: AsyncParsableCommand {
         }
     }
 
-    private func report(_ results: [FunctionResult]) {
+    private func report(
+        _ results: [FunctionResult],
+        callSiteViolations: [CallSiteViolation],
+        stats verifyStats: VerifyStats
+    ) {
         if format == "json" {
             struct Report: Encodable {
                 let schemaVersion = 1
                 let tool = ToolInfo.name
                 let version = ToolInfo.version
                 let solver: String
+                let stats: VerifyStats
                 let functions: [FunctionResult]
+                let callSiteViolations: [CallSiteViolation]
             }
-            let data = (try? ProofCLISupport.encodePrettyJSON(Report(solver: solver, functions: results))) ?? Data()
+            let data =
+                (try? ProofCLISupport.encodePrettyJSON(
+                    Report(
+                        solver: solver,
+                        stats: verifyStats,
+                        functions: results,
+                        callSiteViolations: callSiteViolations
+                    )
+                )) ?? Data()
             write(String(decoding: data, as: UTF8.self) + "\n", to: .standardOutput)
             return
         }
@@ -450,21 +523,33 @@ struct Verify: AsyncParsableCommand {
                 )
                 continue
             }
-            for ob in fn.obligations where ob.status != "proved" && ob.status != "generated" {
+            for ob in fn.obligations
+            where ob.status != "proved" && ob.status != "generated" && ob.status != "vacuous-skipped" {
+                let tag = ob.kind == ProofObligation.Kind.nonVacuity.rawValue ? "spec-vacuous-requires" : ob.kind
                 let extra = ob.counterexample.map { " — \($0.replacing("\n", with: " "))" } ?? ""
                 write(
-                    "\(fn.path):\(fn.line):1: error: [\(ob.kind)] \(fn.function): \(ob.description)\(extra)\n",
+                    "\(fn.path):\(fn.line):1: error: [\(tag)] \(fn.function): \(ob.description)\(extra)\n",
                     to: .standardOutput
                 )
             }
         }
+        for violation in callSiteViolations {
+            write(
+                "\(violation.path):\(violation.line):1: error: [call-site-precondition] \(violation.caller): call `\(violation.callExpression)` violates `\(violation.callee)` requires `\(violation.clause)`\n",
+                to: .standardOutput
+            )
+        }
         let proved = results.count { $0.status == "proved" }
         let failed = results.count { $0.status != "proved" && $0.status != "generated" }
         if !quiet {
+            let csNote = callSiteViolations.isEmpty ? "" : ", \(callSiteViolations.count) call-site violation(s)"
             write(
-                "fcheck verify: \(results.count) function(s), \(proved) proved, \(failed) failed\n",
+                "fcheck verify: \(results.count) function(s), \(proved) proved, \(failed) failed\(csNote)\n",
                 to: .standardError
             )
+            if stats {
+                write("fcheck verify: \(verifyStats.summary)\n", to: .standardError)
+            }
         }
     }
 

@@ -53,15 +53,33 @@ public struct CheckResult: Sendable {
     /// The findings of the rules `configuration` keeps, with its severities, less those a comment suppresses.
     /// `reentrancy` and `lock-gap` come from `causal` (``CheckThenAct``); `stale-index` from the facts. A write that is a
     /// stale index's use is reported under `stale-index` only.
-    public init(_ facts: ModelFacts, configuration: Configuration, causal: [ReentrancyFinding]) {
+    public init(
+        _ facts: ModelFacts,
+        configuration: Configuration,
+        causal: [ReentrancyFinding],
+        extraFindings: [Finding] = []
+    ) {
         let indices = ReentrancyAnalysis.findings(in: facts).filter { $0.kind == .staleIndex }
         let uses = Set(indices.map { "\($0.file)|\($0.property)|\($0.writeLine)" })
         let raw = indices + causal.filter { !uses.contains("\($0.file)|\($0.property)|\($0.writeLine)") }
-        let all = raw.map { finding in
+        let mapped = raw.map { finding in
             Finding(finding, severity: configuration.severity(of: finding.kind.rule))
         }
-        .filter { configuration.isEnabled($0.rule) }
-        .sorted(by: Finding.ordered)
+        let extra = extraFindings.map { finding in
+            Finding(
+                rule: finding.rule,
+                severity: configuration.severity(of: finding.rule),
+                path: finding.path,
+                line: finding.line,
+                column: finding.column,
+                function: finding.function,
+                member: finding.member,
+                message: finding.message
+            )
+        }
+        let all = (mapped + extra)
+            .filter { configuration.isEnabled($0.rule) }
+            .sorted(by: Finding.ordered)
         let split = Suppressions.split(all)
         findings = split.kept
         suppressed = split.suppressed.map { (finding: $0.0, reason: $0.1) }
